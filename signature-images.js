@@ -4,9 +4,9 @@
 const same=(a,b)=>String(a||"").trim().toLowerCase()===String(b||"").trim().toLowerCase();
 function attachmentForCid(item,src){
  if(!/^cid:/i.test(src))return null;
- const cid=String(src).replace(/^cid:/i,"").replace(/^<|>$/g,"").toLowerCase();
+ let cid=String(src).replace(/^cid:/i,"").replace(/^<|>$/g,"").toLowerCase();try{cid=decodeURIComponent(cid)}catch(_){}
  const local=cid.split("@")[0];
- const inline=Array.from(item?.attachments||[]).filter(a=>a.isInline);
+ const inline=Array.from(item?.attachments||[]).filter(a=>a.isInline!==false);
  const exact=inline.filter(a=>same(String(a.contentId||"").replace(/^<|>$/g,""),cid));
  if(exact.length===1)return exact[0];
  const named=inline.filter(a=>same(a.name,local));
@@ -17,7 +17,7 @@ async function imageBytes(item,image,api){
   const att=attachmentForCid(item,image.src);
   return att?await api.attachmentImageDataUrl(item,att):"";
  }
- if(/^(?:https?:\/\/|data:image\/)/i.test(image.src))
+ if(/^data:image\//i.test(image.src))
   return api.sourceToDataUrl(image.src);
  return "";
 }
@@ -43,6 +43,25 @@ function reconcile(text,ocr){
   out.push(v);keys.add(k);if(p)phones.add(p);
  }
  return out.join("\n");
+}
+async function preprocess(bytes){
+ return new Promise(resolve=>{
+  const im=new root.Image();
+  im.onerror=()=>resolve(bytes);
+  im.onload=()=>{
+   try{
+    const w=im.naturalWidth,h=im.naturalHeight;
+    const scale=Math.min(4,Math.max(1,1200/w),2400/Math.max(w,h));
+    const canvas=root.document.createElement("canvas");
+    canvas.width=Math.max(1,Math.round(w*scale));canvas.height=Math.max(1,Math.round(h*scale));
+    const ctx=canvas.getContext("2d");ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.imageSmoothingQuality="high";ctx.drawImage(im,0,0,canvas.width,canvas.height);
+    const pixels=ctx.getImageData(0,0,canvas.width,canvas.height);
+    for(let i=0;i<pixels.data.length;i+=4){const g=Math.round(.299*pixels.data[i]+.587*pixels.data[i+1]+.114*pixels.data[i+2]);const v=Math.max(0,Math.min(255,(g-128)*1.35+128));pixels.data[i]=pixels.data[i+1]=pixels.data[i+2]=v;}
+    ctx.putImageData(pixels,0,0);resolve(canvas.toDataURL("image/png"));
+   }catch(_){resolve(bytes)}
+  };im.src=bytes;
+ });
 }
 function contactGraphic(s){
  const phone=/(?:\+?\d[\d ().-]{8,}\d)/.test(s);
@@ -71,7 +90,12 @@ async function discover(item,html,api){
      try{
       const bytes=await imageBytes(item,im,api);
       if(!bytes)throw Error("Image unavailable");
-      const data=(await worker.recognize(bytes)).data;
+      let data=(await worker.recognize(await preprocess(bytes))).data;
+      if(!contactGraphic(data.text||"")||data.confidence<75){
+       await worker.setParameters({tessedit_pageseg_mode:"11"});
+       try{const alt=(await worker.recognize(bytes)).data;if((contactGraphic(alt.text||"")&&!contactGraphic(data.text||""))||(contactGraphic(alt.text||"")===contactGraphic(data.text||"")&&alt.confidence>data.confidence))data=alt;}
+       finally{await worker.setParameters({tessedit_pageseg_mode:"6"});}
+      }
       cache.set(im.src,{text:String(data.text||"").trim(),confidence:data.confidence,status:"examined"});
      }catch(e){cache.set(im.src,{text:"",status:"unread"});}
     }
@@ -83,5 +107,17 @@ async function discover(item,html,api){
  finally{if(worker)try{await worker.terminate()}catch(e){}}
  return {marked:api.visibleSignatureTextFromNode(doc.body),images};
 }
-root.SignatureImages={discover,reconcile,contactGraphic,phoneKey,attachmentForCid};
+function conflicts(text){
+ const groups=new Map();
+ for(const line of String(text||"").split("\n")){
+  const p=phoneKey(line);if(!p)continue;
+  const kind=p.split(":")[0];if(!groups.has(kind))groups.set(kind,new Map());groups.get(kind).set(p,line);
+ }
+ const warnings=[];
+ for(const [kind,values] of groups)if(values.size>1)warnings.push("Multiple "+kind+" phone values: "+[...values.values()].join(" / "));
+ const emails=[...new Set((String(text||"").match(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi)||[]).map(x=>x.toLowerCase()))];
+ if(emails.length>1)warnings.push("Multiple email addresses: "+emails.join(" / "));
+ return warnings;
+}
+root.SignatureImages={discover,reconcile,contactGraphic,phoneKey,attachmentForCid,conflicts};
 })(window);
