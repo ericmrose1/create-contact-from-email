@@ -1000,6 +1000,8 @@ function v4AuditSignature(signatureText,parsed,resolvedName,credentials){
        new RegExp("\\b"+auditSurname.replace(/[.*+?^${}()|[\\]\\]/g,"\\$&")+"\\b","i").test(line))
       residue=v4RemoveCI(residue,possibleName);
 
+    if(parsed.companyName&&normAuditLine(line).toLowerCase()===normAuditLine(parsed.companyName).toLowerCase())continue;
+    if(parsed.street&&norm(parsed.street).split("\n").some(v=>normAuditLine(v).toLowerCase()===normAuditLine(line).toLowerCase()))continue;
     for(const field of ["jobTitle","companyName","street","city","postalCode"]){
       if(parsed[field])residue=v4RemoveCI(residue,parsed[field]);
     }
@@ -2349,7 +2351,7 @@ function prepareSelectedSignature(c){
  }
  reparsed._identityReview=c.parsed?._identityReview||null;
  if(c._signatureImages?.length){
-   reparsed._imageEvidence={count:c._signatureImages.length,status:"examined",company:"",ocrText:c._ocrText||"",headerIdentity:!!c._headerIdentity,confidence:c._signatureImages.map(x=>x.confidence).filter(Number.isFinite),unread:c._signatureImages.some(x=>x.status!=="examined")};
+   reparsed._imageEvidence={count:c._signatureImages.length,status:"examined",company:"",ocrText:c._ocrText||"",headerIdentity:!!c._headerIdentity,confidence:c._signatureImages.map(x=>x.confidence).filter(Number.isFinite),unread:c._signatureImages.some(x=>x.status!=="examined"),warnings:window.SignatureImages.conflicts(sourceBlock)};
  }
  reparsed._debug={...(reparsed._debug||{}),source:"Selected signature: consolidated text and OCR"};
  return {...c,text:sourceBlock,parsed:reparsed};
@@ -2433,7 +2435,7 @@ function signatureIdentityReviewPanel(parsed){
 }
 function imageEvidencePanel(p){
  const e=p?._imageEvidence;if(!e?.count)return "";
- return '<div class="muted">OCR text included in the selected signature. Verify spelling, numbers, addresses and any competing values before saving.'+(e.headerIdentity?' Name/email suggested from the message header, not from the image.':'')+(e.unread?' One or more images could not be read.':'')+'</div><details><summary>Original OCR transcription</summary><pre>'+html(e.ocrText||"")+'</pre></details>';
+ return '<div class="muted">OCR text included in the selected signature. Verify spelling, numbers, addresses and any competing values before saving.'+(e.headerIdentity?' Name/email suggested from the message header, not from the image.':'')+(e.unread?' One or more images could not be read.':'')+(e.confidence?.some(x=>x<80)?' Low OCR confidence — check against the email.':'')+'</div>'+((e.warnings||[]).map(x=>'<div class="muted">'+html(x)+'</div>').join(''))+'<details><summary>Original OCR transcription</summary><pre>'+html(e.ocrText||"")+'</pre></details>';
 }
 function unaccountedSignaturePanel(p){
   const value=String(p?._audit?.unaccountedText||"").trim();
