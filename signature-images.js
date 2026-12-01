@@ -1,153 +1,12 @@
-/* Signature image inventory. Runs before contact fields are populated.
- * All image evidence is scoped to one physical signature occurrence.
- * No external URLs or binaries are copied into contact Notes.
- */
+/* OCR discovery and selected-signature reconciliation. No remote image fetch. */
 (function(root){
 "use strict";
-const marker=i=>"SIGIMAGE"+i+"ENDMARKER";
 const same=(a,b)=>String(a||"").trim().toLowerCase()===String(b||"").trim().toLowerCase();
-// Step 1: discover text signatures and their boundaries. At this point no
-// image is classified or treated as company evidence.
-function inventory(html,fromName,fromEmail,myEmail,api){
- const occurrences=[],images=[];
- if(!html||!root.DOMParser)return{images,occurrences};
- try{
-  const doc=new root.DOMParser().parseFromString(html,"text/html");
-  const visible=api.visibleSignatureTextFromNode(doc.body);
-  const signatures=api.captureSignatureBlocks(visible,fromName,fromEmail,myEmail);
-  if(!signatures.length)return{images,occurrences};
-
-  // Step 2: make a second structural view to locate images relative to the
-  // already established signatures. Markers represent DOM positions only:
-  // they never enter the discovery or contact parsing input.
-  const clone=doc.body.cloneNode(true);
-  const byIndex=new Map();
-  [...clone.querySelectorAll("img")].forEach((img,i)=>{
-   const src=String(img.getAttribute("src")||"").trim();
-   const alt=String(img.getAttribute("alt")||img.getAttribute("title")||"").trim();
-   const width=parseInt(img.getAttribute("width")||img.style?.width||"0",10)||0;
-   const height=parseInt(img.getAttribute("height")||img.style?.height||"0",10)||0;
-   const usable=/^(?:cid:|data:image\/|https?:\/\/)/i.test(src)&&
-     !(width&&height&&width<=24&&height<=24);
-   byIndex.set(i,{id:i,src,alt,width,height,usable});
-   img.replaceWith(clone.ownerDocument.createTextNode("\n"+marker(i)+"\n"));
-  });
-  if(!byIndex.size){
-   for(const c of signatures)occurrences.push({email:String(c.email||"").toLowerCase(),images:[]});
-   return{images,occurrences};
-  }
-  const marked=api.visibleSignatureTextFromNode(clone);
-  const originalLines=api.norm(visible).split("\n");
-  const markedLines=api.norm(marked).split("\n");
-  const plainToMarked=[];
-  let originalIndex=0,aligned=true;
-  for(let i=0;i<markedLines.length;i++){
-   if(/^SIGIMAGE\d+ENDMARKER$/.test(markedLines[i].trim()))continue;
-   if(String(originalLines[originalIndex]||"").trim()!==markedLines[i].trim()){
-    aligned=false;break;
-   }
-   plainToMarked.push(i);
-   originalIndex++;
-  }
-  if(!aligned||originalIndex!==originalLines.length){
-   // In complex HTML, a logo may split an inline text node. Without a
-   // proven mapping to a specific signature, do not attribute any image.
-   for(const c of signatures)occurrences.push({email:String(c.email||"").toLowerCase(),images:[]});
-   return{images,occurrences};
-  }
-  const isMarker=i=>String(markedLines[i]||"").trim().match(/^SIGIMAGE(\d+)ENDMARKER$/);
-  const isBoundary=v=>/^\s*(?:From:|Sent:|To:|Cc:|Subject:|Confidential(?:ity)? Notice:|Disclaimer:)/i.test(v||"");
-  for(const candidate of signatures){
-   const start=plainToMarked[candidate.globalStart??-1];
-   const end=plainToMarked[candidate.globalEnd??-1];
-   const refs=[];
-   if(start!==undefined&&end!==undefined&&end>=start){
-    // A text capture may include trailing short prose. Only treat an image as
-    // demonstrably in a signature when it precedes the last contact-field
-    // evidence, or when it is directly adjacent to a hard message boundary.
-    const contactEvidence=v=>/@[a-z0-9.-]+\.[a-z]{2,}/i.test(v)||
-      /(?:www\.|https?:\/\/)/i.test(v)||
-      /(?:^|\s)(?:tel|phone|mobile|cell|fax|direct)\s*:/i.test(v)||
-      /\b\d{3}[.\s-]?\d{3}[.\s-]?\d{4}\b/.test(v)||
-      /\b[A-Z]{2}\s+\d{5}(?:-\d{4})?\b/.test(v);
-    let lastEvidence=start;
-    for(let k=start;k<=end;k++){
-      if(!isMarker(k)&&contactEvidence(markedLines[k]))lastEvidence=k;
-    }
-    // Treat after-last-contact images exactly like trailing images below.
-    for(let k=start;k<=end;k++){
-     const m=isMarker(k);if(!m||k>lastEvidence)continue;
-     const image=byIndex.get(Number(m[1]));
-     if(image?.usable&&!refs.some(x=>x.id===image.id))refs.push(image);
-    }
-    // A logo between the final contact line and the next hard boundary can
-    // still belong to the signature. A prose sentence means it is ambiguous.
-    const last=lastEvidence;
-    let tailAt=last+1,tail=[];
-    while(tailAt<markedLines.length&&isMarker(tailAt)&&tail.length<3){
-      const image=byIndex.get(Number(isMarker(tailAt)[1]));
-      if(image?.usable)tail.push(image);
-      tailAt++;
-    }
-    if(tail.length&&(tailAt===markedLines.length||isBoundary(markedLines[tailAt]))){
-      for(const image of tail)if(!refs.some(x=>x.id===image.id))refs.push(image);
-    }
-
-    // A contiguous logo immediately after the final signature text belongs
-    // to the block only when followed by a hard message/disclaimer boundary,
-    // or the document ends. Otherwise its membership is ambiguous.
-    let k=end+1,trailing=[];
-    while(k<markedLines.length&&isMarker(k)&&trailing.length<3){
-     const image=byIndex.get(Number(isMarker(k)[1]));
-     if(image?.usable)trailing.push(image);
-     k++;
-    }
-    if(trailing.length&&(k===markedLines.length||isBoundary(markedLines[k]))){
-     for(const image of trailing)if(!refs.some(x=>x.id===image.id))refs.push(image);
-    }
-
-    // A logo directly between a closing phrase and the signature owner's
-    // name may precede the text anchor. Do not reach into normal email prose.
-    k=start-1;const leading=[];
-    while(k>=0&&isMarker(k)&&leading.length<3){
-     const image=byIndex.get(Number(isMarker(k)[1]));
-     if(image?.usable)leading.push(image);
-     k--;
-    }
-    if(leading.length&&k>=0&&
-      /^(?:kind regards|best regards|regards|sincerely|thank you|thanks)[,!.\s]*$/i.test(markedLines[k].trim())){
-     for(const image of leading)if(!refs.some(x=>x.id===image.id))refs.push(image);
-    }
-   }
-   occurrences.push({email:String(candidate.email||"").toLowerCase(),images:refs});
-   for(const image of refs)if(!images.some(x=>x.id===image.id))images.push(image);
-  }
- }catch(err){console.warn("Signature boundary image inventory skipped",err)}
- return{images,occurrences};
-}
-function associate(candidates,inventory){
- const groups=new Map();
- for(const occurrence of inventory?.occurrences||[]){
-  if(!occurrence.email)continue;
-  if(!groups.has(occurrence.email))groups.set(occurrence.email,[]);
-  groups.get(occurrence.email).push(occurrence);
- }
- for(const [email,occurrences] of groups){
-  const targets=(candidates||[]).filter(c=>c.candidateType==="signature"&&same(c.email,email));
-  // If HTML and Text disagree about the occurrence count, do not guess.
-  if(occurrences.length!==targets.length)continue;
-  targets.forEach((candidate,i)=>{
-   if(!occurrences[i].images.length)return;
-   candidate._signatureImages=occurrences[i].images;
-   candidate._imageEvidence={count:occurrences[i].images.length,status:"detected",company:""};
-  });
- }
-}
 function attachmentForCid(item,src){
  if(!/^cid:/i.test(src))return null;
- const cid=String(src).replace(/^cid:/i,"").replace(/^<|>$/g,"").toLowerCase();
+ let cid=String(src).replace(/^cid:/i,"").replace(/^<|>$/g,"").toLowerCase();try{cid=decodeURIComponent(cid)}catch(_){}
  const local=cid.split("@")[0];
- const inline=Array.from(item?.attachments||[]).filter(a=>a.isInline);
+ const inline=Array.from(item?.attachments||[]).filter(a=>a.isInline!==false);
  const exact=inline.filter(a=>same(String(a.contentId||"").replace(/^<|>$/g,""),cid));
  if(exact.length===1)return exact[0];
  const named=inline.filter(a=>same(a.name,local));
@@ -158,61 +17,107 @@ async function imageBytes(item,image,api){
   const att=attachmentForCid(item,image.src);
   return att?await api.attachmentImageDataUrl(item,att):"";
  }
- if(/^(?:https?:\/\/|data:image\/)/i.test(image.src))
+ if(/^data:image\//i.test(image.src))
   return api.sourceToDataUrl(image.src);
  return "";
 }
-async function recognize(item,candidates,api){
- const pending=(candidates||[]).filter(c=>c._signatureImages?.length);
- if(!pending.length)return;
- const cache=new Map();
- let worker=null,requests=0;
+
+function key(s){
+ return String(s||"").toLowerCase().replace(/[^a-z0-9@]/g,"");
+}
+function phoneKey(s){
+ const m=String(s||"").trim().match(/^(?:(?:p|t|tel|telephone|phone|office|business|o|b|mobile|cell|m|c|fax|f|dd|direct dial)\s*[:.]?\s*)?(\+?[\d(). -]{10,})(?:\s*(?:x|ext\.?|extension)\s*(\d+))?$/i);
+ if(!m)return "";
+ const digits=m[1].replace(/\D/g,"");
+ if(digits.length<10||digits.length>15)return "";
+ const label=String(s).match(/^\s*([a-z ]+)[:.\s]/i)?.[1]?.trim().toLowerCase()||"";
+ const kind=/^(m|mobile|c|cell)$/.test(label)?"mobile":/^(f|fax)$/.test(label)?"fax":/^(dd|direct dial)$/.test(label)?"direct":"business";
+ return kind+":"+digits.replace(/^1(?=\d{10}$)/,"")+":"+(m[2]||"");
+}
+function reconcile(text,ocr){
+ const out=String(text||"").split("\n").filter(x=>x.trim());
+ const keys=new Set(out.map(key)), phones=new Set(out.map(phoneKey).filter(Boolean));
+ for(const line of String(ocr||"").split("\n")){
+  const v=line.trim(),k=key(v),p=phoneKey(v);
+  if(!k||keys.has(k)||(p&&phones.has(p)))continue;
+  out.push(v);keys.add(k);if(p)phones.add(p);
+ }
+ return out.join("\n");
+}
+async function preprocess(bytes){
+ return new Promise(resolve=>{
+  const im=new root.Image();
+  im.onerror=()=>resolve(bytes);
+  im.onload=()=>{
+   try{
+    const w=im.naturalWidth,h=im.naturalHeight;
+    const scale=Math.min(4,Math.max(1,1200/w),2400/Math.max(w,h));
+    const canvas=root.document.createElement("canvas");
+    canvas.width=Math.max(1,Math.round(w*scale));canvas.height=Math.max(1,Math.round(h*scale));
+    const ctx=canvas.getContext("2d");ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.imageSmoothingQuality="high";ctx.drawImage(im,0,0,canvas.width,canvas.height);
+    const pixels=ctx.getImageData(0,0,canvas.width,canvas.height);
+    for(let i=0;i<pixels.data.length;i+=4){const g=Math.round(.299*pixels.data[i]+.587*pixels.data[i+1]+.114*pixels.data[i+2]);const v=Math.max(0,Math.min(255,(g-128)*1.35+128));pixels.data[i]=pixels.data[i+1]=pixels.data[i+2]=v;}
+    ctx.putImageData(pixels,0,0);resolve(canvas.toDataURL("image/png"));
+   }catch(_){resolve(bytes)}
+  };im.src=bytes;
+ });
+}
+function contactGraphic(s){
+ const phone=/(?:\+?\d[\d ().-]{8,}\d)/.test(s);
+ const web=/(?:www\.|[\w.+-]+@[\w.-]+\.[a-z]{2,})/i.test(s);
+ const address=/\b(?:P\.?\s*O\.?\s*Box\s+\d+|[A-Z]{2}\s+\d{5}(?:-\d{4})?)\b/i.test(s);
+ return (phone&&web)||(phone&&address)||(web&&address);
+}
+async function discover(item,html,api){
+ const doc=new root.DOMParser().parseFromString(html||"","text/html"), images=[],cache=new Map();
+ const nodes=[...doc.body.querySelectorAll("img")];
+ for(let i=0;i<nodes.length;i++){
+  const node=nodes[i],src=String(node.getAttribute("src")||"").trim();
+  const w=parseInt(node.getAttribute("width")||node.style.width||"0",10),h=parseInt(node.getAttribute("height")||node.style.height||"0",10);
+  if(!/^(?:cid:|data:image\/)/i.test(src)||(w&&h&&w<=24&&h<=24))continue;
+  const marker="SIGIMAGE"+i+"ENDMARKER";
+  images.push({id:i,src,marker,node,text:"",status:"unread"});
+  node.replaceWith(doc.createTextNode("\n"+marker+"\n"));
+ }
+ let worker;
  try{
-  const OCR=await api.loadTesseract();
-  worker=await OCR.createWorker("eng");
-  try{await worker.setParameters({tessedit_pageseg_mode:"6"})}catch(_){}
-  for(const c of pending){
-   const result=c._imageEvidence;
-   for(const image of c._signatureImages.slice(0,3)){
-    if(requests>=12)break;
-    let content=cache.get(image.src);
-    if(content===undefined){
-     requests++;
-     content="";
-     const imageData=await imageBytes(item,image,api);
-     if(imageData){
-      try{content=String((await worker.recognize(imageData))?.data?.text||"")}catch(_){}
-     }
-     cache.set(image.src,content);
+  if(images.length){
+   worker=await (await api.loadTesseract()).createWorker("eng");
+   await worker.setParameters({tessedit_pageseg_mode:"6"});
+   for(const im of images){
+    if(!cache.has(im.src)){
+     try{
+      const bytes=await imageBytes(item,im,api);
+      if(!bytes)throw Error("Image unavailable");
+      let data=(await worker.recognize(await preprocess(bytes))).data;
+      if(!contactGraphic(data.text||"")||data.confidence<75){
+       await worker.setParameters({tessedit_pageseg_mode:"11"});
+       try{const alt=(await worker.recognize(bytes)).data;if((contactGraphic(alt.text||"")&&!contactGraphic(data.text||""))||(contactGraphic(alt.text||"")===contactGraphic(data.text||"")&&alt.confidence>data.confidence))data=alt;}
+       finally{await worker.setParameters({tessedit_pageseg_mode:"6"});}
+      }
+      cache.set(im.src,{text:String(data.text||"").trim(),confidence:data.confidence,status:"examined"});
+     }catch(e){cache.set(im.src,{text:"",status:"unread"});}
     }
-    if(!content)continue;
-    result.status="examined";
-    const company=api.logoCompanyFromOcrText(content,c.email,c.parsed?.businessHomePage||"");
-    if(company){
-     result.company=company;
-     result.status="company-verified";
-     break;
-    }
+    Object.assign(im,cache.get(im.src));
+    im.contactGraphic=contactGraphic(im.text);
    }
   }
- }catch(err){console.warn("Signature image recognition unavailable",err)}
- finally{try{if(worker)await worker.terminate()}catch(_){}}
+ }catch(e){console.warn("OCR unavailable",e)}
+ finally{if(worker)try{await worker.terminate()}catch(e){}}
+ return {marked:api.visibleSignatureTextFromNode(doc.body),images};
 }
-function apply(candidates,api){
- for(const c of candidates||[]){
-  const e=c._imageEvidence;
-  if(!e||!c.parsed)continue;
-  if(e.company){
-   const previous=String(c.parsed.companyName||"").trim();
-   if(!previous||api.companyFromPlainDomainOnly(c))c.parsed.companyName=e.company;
-   else if(api.structuredCompanyLineKey(previous)!==api.structuredCompanyLineKey(e.company))
-    e.status="company-mismatch";
-   const note="Company logo identified: "+e.company;
-   if(!String(c.parsed.personalNotes||"").includes(note))
-    c.parsed.personalNotes=[c.parsed.personalNotes,note].filter(Boolean).join("\n");
-  }
-  c.parsed._imageEvidence={count:e.count,status:e.status,company:e.company};
+function conflicts(text){
+ const groups=new Map();
+ for(const line of String(text||"").split("\n")){
+  const p=phoneKey(line);if(!p)continue;
+  const kind=p.split(":")[0];if(!groups.has(kind))groups.set(kind,new Map());groups.get(kind).set(p,line);
  }
+ const warnings=[];
+ for(const [kind,values] of groups)if(values.size>1)warnings.push("Multiple "+kind+" phone values: "+[...values.values()].join(" / "));
+ const emails=[...new Set((String(text||"").match(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi)||[]).map(x=>x.toLowerCase()))];
+ if(emails.length>1)warnings.push("Multiple email addresses: "+emails.join(" / "));
+ return warnings;
 }
-root.SignatureImages={inventory,associate,recognize,apply,attachmentForCid};
+root.SignatureImages={discover,reconcile,contactGraphic,phoneKey,attachmentForCid,conflicts};
 })(window);
