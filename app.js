@@ -2289,7 +2289,8 @@ function discoveryWithImages(inventory,from,myEmail){
  for(const line of marked){
    const im=images.get(line.trim());
    if(!im){lines.push(line);continue}
-   if(!im.contactGraphic&&!im.inTextSignature)continue;
+   if(!im.contactGraphic&&!im.inTextSignature){im.decision="Not classified as contact graphic or associated text signature";continue;}
+   im.decision="OCR text included in discovery";
    const a=lines.length;
    const parts=norm(im.text||"").split("\n").filter(v=>v.trim());
    // Keep each image physically positioned; no image transport URL enters Notes.
@@ -2311,7 +2312,8 @@ function discoveryWithImages(inventory,from,myEmail){
  for(const p of positions){
    if(!p.image.contactGraphic||found.some(c=>p.start>=c.globalStart&&p.end<=c.globalEnd))continue;
    const seg=allMessageSegments(body,from.displayName||"",from.emailAddress||"").find(x=>p.start>=x.start&&p.end<=x.end);
-   if(!seg||!seg.name||!seg.email||sameEmail(seg.email,myEmail))continue;
+   p.image.segment=seg?`${seg.name} <${seg.email}>`:"No message segment";
+   if(!seg||!seg.name||!seg.email||sameEmail(seg.email,myEmail)){p.image.decision="Missing sender identity or own message";continue;}
    const tail=lines.slice(p.end+1,seg.end+1).filter(x=>x.trim());
    // A signature can precede environmental notices, confidentiality text,
    // or other footer material. These do not disqualify its physical occurrence.
@@ -2321,14 +2323,15 @@ function discoveryWithImages(inventory,from,myEmail){
    const domain=structuredDomainKey(seg.email,"");
    const graphicKey=String(p.image.text||"").toLowerCase().replace(/[^a-z0-9]/g,"");
    const domainEvidence=domain.length>=4&&graphicKey.includes(domain);
-   if(tail.length&&!signatureHardBoundary(tail[0])&&!footer&&!domainEvidence)continue;
+   if(tail.length&&!signatureHardBoundary(tail[0])&&!footer&&!domainEvidence){p.image.decision="Rejected by footer/domain boundary rule";continue;}
    const explicit=cleanEmail(p.image.text);
    // An explicit signature email may differ from the enclosing sender.
    // Do not reject it; use a visible name when independently recognizable.
-   if(explicit&&!sameEmail(explicit,seg.email))continue;
+   if(explicit&&!sameEmail(explicit,seg.email)){p.image.decision="Explicit OCR email differs from segment sender";continue;}
    const raw=p.image.text;
    found.push({name:seg.name,email:explicit||seg.email,text:raw,rawSignatureBlock:raw,parsed:{signature:raw},candidateType:"signature",physicalOccurrence:true,globalStart:p.start,globalEnd:p.end,_signatureImages:[p.image],_ordinaryText:"",_ocrText:raw,_headerIdentity:true,_imageEvidence:{count:1,status:"examined",company:""}});
  }
+ for(const im of inventory.images){const owners=found.filter(c=>c._signatureImages?.includes(im));if(owners.length)im.decision="Accepted: "+owners.map(c=>`${c.name} <${c.email}>`).join("; ");}
  return {body,found:found.sort((a,b)=>a.globalStart-b.globalStart)};
 }
 function prepareSelectedSignature(c){
@@ -2366,11 +2369,20 @@ function prepareSelectedSignature(c){
  reparsed._debug={...(reparsed._debug||{}),source:"Selected signature: consolidated text and OCR"};
  return {...c,text:sourceBlock,parsed:reparsed};
 }
+function renderScanDiagnostics(report){
+ let panel=document.getElementById("scanDiagnostics");
+ if(!panel){panel=document.createElement("details");panel.id="scanDiagnostics";document.getElementById("status").insertAdjacentElement("afterend",panel);}
+ panel.open=true;
+ panel.innerHTML='<summary>Step 1 diagnostics — click to expand/collapse</summary><textarea readonly style="width:100%;min-height:240px;box-sizing:border-box;font:12px monospace" aria-label="Step 1 diagnostics"></textarea><button type="button">Copy diagnostics</button>';
+ const ta=panel.querySelector("textarea");ta.value=report;
+ panel.querySelector("button").onclick=async()=>{try{await navigator.clipboard.writeText(ta.value)}catch(_){ta.select();document.execCommand("copy")}};
+}
 async function scan(){try{
- status("Reading the current email chain…");$("reviewSection").hidden=true;
+ status("Reading the current email chain…");$("reviewSection").hidden=true;renderScanDiagnostics("Scan started…");
  const item=Office.context.mailbox.item;if(!item||item.itemType!==Office.MailboxEnums.ItemType.Message)throw new Error("Open or select an email message first.");
  const from=item.from||{},body=await readBody(item),myEmail=(Office.context.mailbox.userProfile?.emailAddress||"").toLowerCase();
  const textBody=body.text||body.plainText||"",textSignatureBody=signatureDiscoveryText(textBody);
+ let report=["Sender: "+(from.displayName||"")+" <"+(from.emailAddress||"")+">","HTML length: "+String(body.html||"").length,"Plain text length: "+textBody.length,"Attachment retrieval available: "+(typeof item.getAttachmentContentAsync==="function"),"Attachments: "+JSON.stringify(Array.from(item.attachments||[]).map(a=>({name:a.name,isInline:a.isInline,contentId:a.contentId,size:a.size})))];
  const textSignatures=structuredDiscoverSignatures(textSignatureBody,from.displayName||"",from.emailAddress||"",myEmail);
  let htmlVisible=htmlBodyToText(body.html||""),htmlSignatures=structuredDiscoverSignatures(htmlVisible,from.displayName||"",from.emailAddress||"",myEmail),unread=0;
  if(body.html&&window.SignatureImages){
@@ -2380,7 +2392,10 @@ async function scan(){try{
      unread=inv.images.filter(x=>x.status!=="examined").length;
      const enriched=discoveryWithImages(inv,from,myEmail);
      htmlVisible=enriched.body;htmlSignatures=enriched.found;
-   }catch(e){console.warn("OCR discovery unavailable",e);unread++}
+     report.push("HTML image count: "+inv.nodeCount,"OCR engine error: "+(inv.engineError||"none"),"Skipped images: "+JSON.stringify(inv.skipped||[]));
+     for(const im of inv.images){const markedLines=norm(inv.marked||"").split("\n");const at=markedLines.findIndex(l=>l.trim()===im.marker);const seg=allMessageSegments(inv.marked||"",from.displayName||"",from.emailAddress||"").find(x=>at>=x.start&&at<=x.end);report.push("\nImage "+im.id+" | "+im.src.split(":")[0]+" | "+im.width+"x"+im.height,"Position: "+at,"Sender: "+(im.segment|| (seg?seg.name+" <"+seg.email+">":"unknown")),"Status: "+im.status+"; error: "+(im.error||"none"),"Decision: "+(im.decision||"not assigned"),"Confidence: "+(im.confidence??"unknown"),"OCR: "+(im.text||"(none)"));}
+     report.push("\nMessage boundaries: "+JSON.stringify(allMessageSegments(inv.marked||"",from.displayName||"",from.emailAddress||"").map(x=>({start:x.start,end:x.end,name:x.name,email:x.email}))));
+   }catch(e){console.warn("OCR discovery unavailable",e);report.push("OCR discovery exception: "+String(e?.message||e));unread++}
  }
  // Prefer OCR-enriched HTML only for matching occurrence keys; ordinary text
  // remains authoritative for other matches and all unmatched occurrences survive.
@@ -2399,6 +2414,7 @@ async function scan(){try{
  if(!referrals.length&&htmlVisible)referrals=referredContactCandidates(htmlVisible,myEmail);
  candidates=[...Array.from(byKey.values()).sort((a,b)=>a.segmentIndex-b.segmentIndex||a.occurrence-b.occurrence).map(x=>x.candidate),...referrals];
  renderCandidates();
+ report.push("\nFinal choices: "+JSON.stringify(candidates.map(c=>({name:c.name,email:c.email,images:c._signatureImages?.map(x=>x.id)}))));renderScanDiagnostics(report.join("\n"));
  status("Found "+candidates.length+" contact choice(s). Select one to process."+(unread?" "+unread+" embedded image(s) could not be read.":""),candidates.length?"ok":"error");
 }catch(e){status(e.message||String(e),"error")}}
 const APP_CLIENT_ID="aaaad2a2-1ca4-4d45-8b8d-21c56f2c4137";
