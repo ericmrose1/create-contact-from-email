@@ -2313,8 +2313,18 @@ function discoveryWithImages(inventory,from,myEmail){
    const seg=allMessageSegments(body,from.displayName||"",from.emailAddress||"").find(x=>p.start>=x.start&&p.end<=x.end);
    if(!seg||!seg.name||!seg.email||sameEmail(seg.email,myEmail))continue;
    const tail=lines.slice(p.end+1,seg.end+1).filter(x=>x.trim());
-   if(tail.length&&!signatureHardBoundary(tail[0]))continue;
+   // A signature can precede environmental notices, confidentiality text,
+   // or other footer material. These do not disqualify its physical occurrence.
+   // Contact-rich images still require a message identity and domain evidence
+   // when their location is not immediately at a conventional boundary.
+   const footer=tail.length&&/^(?:p\s+)?(?:please consider the environment|notice\s*:|confidential|disclaimer|think before printing|this (?:email|e-mail|message|communication))/i.test(tail[0]);
+   const domain=structuredDomainKey(seg.email,"");
+   const graphicKey=String(p.image.text||"").toLowerCase().replace(/[^a-z0-9]/g,"");
+   const domainEvidence=domain.length>=4&&graphicKey.includes(domain);
+   if(tail.length&&!signatureHardBoundary(tail[0])&&!footer&&!domainEvidence)continue;
    const explicit=cleanEmail(p.image.text);
+   // An explicit signature email may differ from the enclosing sender.
+   // Do not reject it; use a visible name when independently recognizable.
    if(explicit&&!sameEmail(explicit,seg.email))continue;
    const raw=p.image.text;
    found.push({name:seg.name,email:explicit||seg.email,text:raw,rawSignatureBlock:raw,parsed:{signature:raw},candidateType:"signature",physicalOccurrence:true,globalStart:p.start,globalEnd:p.end,_signatureImages:[p.image],_ordinaryText:"",_ocrText:raw,_headerIdentity:true,_imageEvidence:{count:1,status:"examined",company:""}});
