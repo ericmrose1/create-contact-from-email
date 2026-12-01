@@ -72,12 +72,13 @@ function contactGraphic(s){
 async function discover(item,html,api){
  const doc=new root.DOMParser().parseFromString(html||"","text/html"), images=[],cache=new Map();
  const nodes=[...doc.body.querySelectorAll("img")];
+ const skipped=[];let engineError="";
  for(let i=0;i<nodes.length;i++){
   const node=nodes[i],src=String(node.getAttribute("src")||"").trim();
   const w=parseInt(node.getAttribute("width")||node.style.width||"0",10),h=parseInt(node.getAttribute("height")||node.style.height||"0",10);
-  if(!/^(?:cid:|data:image\/)/i.test(src)||(w&&h&&w<=24&&h<=24))continue;
+  if(!/^(?:cid:|data:image\/)/i.test(src)||(w&&h&&w<=24&&h<=24)){skipped.push({id:i,source:src.split(":")[0],width:w,height:h,reason:w&&h&&w<=24&&h<=24?"tiny image":"unsupported source"});continue;}
   const marker="SIGIMAGE"+i+"ENDMARKER";
-  images.push({id:i,src,marker,node,text:"",status:"unread"});
+  images.push({id:i,src,marker,node,text:"",status:"unread",width:w,height:h});
   node.replaceWith(doc.createTextNode("\n"+marker+"\n"));
  }
  let worker;
@@ -89,23 +90,23 @@ async function discover(item,html,api){
     if(!cache.has(im.src)){
      try{
       const bytes=await imageBytes(item,im,api);
-      if(!bytes)throw Error("Image unavailable");
+      if(!bytes)throw Error(/^cid:/i.test(im.src)&&!attachmentForCid(item,im.src)?"No matching inline attachment":"Attachment content unavailable");
       let data=(await worker.recognize(await preprocess(bytes))).data;
       if(!contactGraphic(data.text||"")||data.confidence<75){
        await worker.setParameters({tessedit_pageseg_mode:"11"});
        try{const alt=(await worker.recognize(bytes)).data;if((contactGraphic(alt.text||"")&&!contactGraphic(data.text||""))||(contactGraphic(alt.text||"")===contactGraphic(data.text||"")&&alt.confidence>data.confidence))data=alt;}
        finally{await worker.setParameters({tessedit_pageseg_mode:"6"});}
       }
-      cache.set(im.src,{text:String(data.text||"").trim(),confidence:data.confidence,status:"examined"});
-     }catch(e){cache.set(im.src,{text:"",status:"unread"});}
+      cache.set(im.src,{text:String(data.text||"").trim(),confidence:data.confidence,status:"examined",retrieved:true});
+     }catch(e){cache.set(im.src,{text:"",status:"unread",error:String(e?.message||e)});}
     }
     Object.assign(im,cache.get(im.src));
     im.contactGraphic=contactGraphic(im.text);
    }
   }
- }catch(e){console.warn("OCR unavailable",e)}
+ }catch(e){engineError=String(e?.message||e);console.warn("OCR unavailable",e)}
  finally{if(worker)try{await worker.terminate()}catch(e){}}
- return {marked:api.visibleSignatureTextFromNode(doc.body),images};
+ return {marked:api.visibleSignatureTextFromNode(doc.body),images,skipped,engineError,nodeCount:nodes.length};
 }
 function conflicts(text){
  const groups=new Map();
