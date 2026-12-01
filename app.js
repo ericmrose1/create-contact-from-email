@@ -2171,9 +2171,7 @@ function diagnosticPanel(parsed){
 
 
 
-// v4.0.0 — stricter image-signature OCR classification.
-// Normal text/HTML parsing still runs first. OCR is invoked only when no usable
-// contact candidate was found, which keeps ordinary emails fast.
+// Local OCR engine for embedded-image discovery.
 let __tesseractPromise=null;
 function loadTesseract(){
   if(window.Tesseract)return Promise.resolve(window.Tesseract);
@@ -2183,7 +2181,7 @@ function loadTesseract(){
     sc.src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
     sc.async=true;
     sc.onload=()=>window.Tesseract?resolve(window.Tesseract):reject(new Error("OCR library loaded but was unavailable."));
-    sc.onerror=()=>reject(new Error("Unable to load the OCR library."));
+    sc.onerror=()=>{__tesseractPromise=null;reject(new Error("Unable to load the OCR library."));};
     document.head.appendChild(sc);
   });
   return __tesseractPromise;
@@ -2228,38 +2226,6 @@ function sourceToDataUrl(src){
       im.src=src;
     }catch(_){resolve("")}
   });
-}
-function logoCompanyFromOcrText(ocrText,email,site=""){
-  const emailDomain=cleanEmail(email).split("@")[1]||"";
-  if(!emailDomain||/^(?:gmail|outlook|hotmail|yahoo|icloud|aol|live)\./i.test(emailDomain))return "";
-  const key=structuredDomainKey(email,site);
-  const stem=key.replace(/(?:law|legal|group|llp|inc|company|co)$/i,"");
-  const domainKeys=[key,stem].filter(k=>k.length>=3);
-  const lines=norm(ocrText||"").split("\n").map(x=>x.replace(/[^A-Za-z\s'’-]/g," ").replace(/\s+/g," ").trim())
-    .filter(x=>x.length>=3&&x.length<=70&&/^[A-Za-z][A-Za-z\s'’-]+$/.test(x)).slice(0,14);
-  const matches=[];
-  for(let i=0;i<lines.length;i++){
-    for(let j=i;j<Math.min(i+4,lines.length);j++){
-      const phrase=lines.slice(i,j+1).join(" ").trim();
-      const words=phrase.split(/\s+/).filter(Boolean);
-      if(words.length<2||words.length>5||words.some(w=>w.length<2))continue;
-      const normalized=words.join("").toLowerCase().replace(/[^a-z]/g,"");
-      const initials=words.map(w=>w[0]).join("").toLowerCase();
-      const matched=domainKeys.some(k=>k===normalized||(k===initials&&words.length>=3));
-      if(!matched)continue;
-      const name=words.map(w=>w.toLowerCase().replace(/^[a-z]/,c=>c.toUpperCase())).join(" ");
-      matches.push({name,wordCount:words.length});
-    }
-  }
-  matches.sort((a,b)=>b.wordCount-a.wordCount);
-  return matches[0]?.name||"";
-}
-function companyFromPlainDomainOnly(candidate){
-  const p=candidate?.parsed||{};
-  if(candidate?.candidateType==="referral"||!candidate?.email)return false;
-  const name=String(p.companyName||"").trim();
-  const inferred=v4CompanyFromDomain(candidate.email,p.businessHomePage||"");
-  return !!inferred&&(!name||structuredCompanyLineKey(name)===structuredCompanyLineKey(inferred));
 }
 function readBody(item){
   return new Promise((resolve,reject)=>{
@@ -2362,6 +2328,25 @@ function prepareSelectedSignature(c){
  const reparsed=v4ContactFromSignature(visibleIdentity,c.email||"",sourceBlock);
  reparsed.signature=sourceBlock;
  reparsed.personalNotes=compactSignatureNotes(sourceBlock);
+ // Prefer a visible, domain-supported organization over a guessed company
+ // or a job title erroneously carved out of that same organization.
+ if(c._signatureImages?.length){
+   const companyLine=norm(sourceBlock).split("\n").map(x=>x.trim()).find(line=>
+     structuredCompanyEvidence(line)&&structuredCompanyMatchesDomain(line,c.email,reparsed.businessHomePage)&&
+     !cleanEmail(line)&&!structuredWebsiteLike(line)&&!structuredPhoneObservations(line).length&&!/\d/.test(line));
+   if(companyLine){
+     if(!reparsed.companyName||structuredCompanyMatchesDomain(reparsed.companyName,c.email,reparsed.businessHomePage)){
+       reparsed.companyName=companyLine;
+       const titleKey=String(reparsed.jobTitle||"").toLowerCase().trim();
+       const separateTitle=norm(sourceBlock).split("\n").some(line=>line.trim().toLowerCase()===titleKey&&line.trim().toLowerCase()!==companyLine.toLowerCase());
+       if(titleKey&&!separateTitle&&companyLine.toLowerCase().split(/\s+/).includes(titleKey))reparsed.jobTitle="";
+     }
+   }
+   const credentials=reparsed._audit?.credentials||[];
+   const audit=v4AuditSignature(sourceBlock,reparsed,visibleIdentity,credentials);
+   reparsed._audit={credentials,recognizedNonField:audit.recognizedNonField,unaccounted:audit.unaccounted,unaccountedText:audit.unaccountedText};
+   reparsed._debug={...(reparsed._debug||{}),unaccountedLines:audit.unaccounted};
+ }
  reparsed._identityReview=c.parsed?._identityReview||null;
  if(c._signatureImages?.length){
    reparsed._imageEvidence={count:c._signatureImages.length,status:"examined",company:"",ocrText:c._ocrText||"",headerIdentity:!!c._headerIdentity,confidence:c._signatureImages.map(x=>x.confidence).filter(Number.isFinite),unread:c._signatureImages.some(x=>x.status!=="examined")};
