@@ -2127,6 +2127,8 @@ function visibleSignatureTextFromNode(node){
     clone.querySelectorAll("script,style,noscript").forEach(n=>n.remove());
     clone.querySelectorAll("a").forEach(a=>{
       const href=(a.getAttribute("href")||"").trim();
+      // Keep physical image markers and surrounding line breaks when a signature graphic is a hyperlink.
+      if(/SIGIMAGE\d+ENDMARKER/.test(a.textContent||"")){a.replaceWith(...Array.from(a.childNodes));return;}
       let visible=(a.textContent||"").replace(/\s+/g," ").trim();
       if(!visible){
         if(/^mailto:/i.test(href)) visible=decodeURIComponent(href.replace(/^mailto:/i,"").split("?")[0]);
@@ -2146,6 +2148,7 @@ function visibleSignatureTextFromNode(node){
     // Separate table cells with a space rather than a blank line; this preserves same-row phone labels.
     clone.querySelectorAll("td,th").forEach(el=>el.appendChild(clone.ownerDocument.createTextNode(" ")));
     return norm(clone.textContent||"")
+      .replace(/(SIGIMAGE\d+ENDMARKER)/g,"\n$1\n")
       .replace(/[\u200B-\u200D\uFEFF]/g,"")
       .split("\n")
       .map(x=>x.replace(/[ \t]+/g," ").trim())
@@ -2372,8 +2375,8 @@ function prepareSelectedSignature(c){
 function renderScanDiagnostics(report){
  let panel=document.getElementById("scanDiagnostics");
  if(!panel){panel=document.createElement("details");panel.id="scanDiagnostics";document.getElementById("status").insertAdjacentElement("afterend",panel);}
- panel.open=true;
- panel.innerHTML='<summary>Step 1 diagnostics — click to expand/collapse</summary><textarea readonly style="width:100%;min-height:240px;box-sizing:border-box;font:12px monospace" aria-label="Step 1 diagnostics"></textarea><button type="button">Copy diagnostics</button>';
+ panel.open=false;
+ panel.innerHTML='<summary>Show Diagnostics</summary><textarea readonly style="width:100%;min-height:240px;box-sizing:border-box;font:12px monospace" aria-label="Step 1 diagnostics"></textarea><button type="button">Copy diagnostics</button>';
  const ta=panel.querySelector("textarea");ta.value=report;
  panel.querySelector("button").onclick=async()=>{try{await navigator.clipboard.writeText(ta.value)}catch(_){ta.select();document.execCommand("copy")}};
 }
