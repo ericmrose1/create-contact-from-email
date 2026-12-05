@@ -4,7 +4,7 @@
            xmlns:bt="http://schemas.microsoft.com/office/officeappbasictypes/1.0"
            xsi:type="MailApp">
   <Id>9fcb7329-c471-4a1f-9ab6-83d4d7214e52</Id>
-  <Version>4.0.5.0</Version>
+  <Version>4.0.6.0</Version>
   <ProviderName>Personal Outlook Tool</ProviderName>
   <DefaultLocale>en-US</DefaultLocale>
   <DisplayName DefaultValue="Create Contact from Email" />
@@ -26,7 +26,7 @@
   <FormSettings>
     <Form xsi:type="ItemRead">
       <DesktopSettings>
-        <SourceLocation DefaultValue="https://ericmrose1.github.io/create-contact-from-email/index.html?manifest=405" />
+        <SourceLocation DefaultValue="https://ericmrose1.github.io/create-contact-from-email/index.html?manifest=406" />
         <RequestedHeight>450</RequestedHeight>
       </DesktopSettings>
     </Form>
@@ -78,11 +78,11 @@
         <bt:Image id="Icon.80" DefaultValue="https://ericmrose1.github.io/create-contact-from-email/assets/icon-80.png" />
       </bt:Images>
       <bt:Urls>
-        <bt:Url id="Taskpane.Url" DefaultValue="https://ericmrose1.github.io/create-contact-from-email/index.html?manifest=405" />
+        <bt:Url id="Taskpane.Url" DefaultValue="https://ericmrose1.github.io/create-contact-from-email/index.html?manifest=406" />
       </bt:Urls>
       <bt:ShortStrings>
         <bt:String id="Group.Label" DefaultValue="Contacts" />
-        <bt:String id="Button.Label" DefaultValue="Create Contact from Email" />
+        <bt:String id="Button.Label" DefaultValue="Create Contact from Email v4.0.6" />
       </bt:ShortStrings>
       <bt:LongStrings>
         <bt:String id="Button.Tooltip" DefaultValue="Find people in the email chain and create or update Outlook contacts after review." />
