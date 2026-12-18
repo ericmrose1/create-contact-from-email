@@ -57,6 +57,8 @@ async function observe(inv,attachments,recognize){
 function combine(inv,observations,core,own={}){
  const choices=core.textChoices(inv.body,own).map(c=>({...c,imageIds:[]}));
  for(const im of observations){
+  const normalized=clean(im.discoveryText).toLowerCase();
+  if((own.ownEmail&&normalized.includes(clean(own.ownEmail).toLowerCase()))||(own.ownName&&normalized.split(/\r?\n/).some(line=>clean(line)===clean(own.ownName).toLowerCase())))continue;
   // A contact-rich image is its own candidate unless it shares explicit email
   // evidence with a text block on the same physical row. Never infer ownership
   // merely from proximity or a matching company logo.
