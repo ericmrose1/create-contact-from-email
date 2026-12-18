@@ -1,0 +1,28 @@
+<!doctype html><meta charset="utf-8"><title>Step 1A browser tests</title>
+<div id="choices"></div><pre id="results"></pre>
+<script src="discovery.js"></script><script src="image-inventory.js"></script>
+<script>
+(async()=>{
+ const A=Step1AImageInventory,D=Step1ADiscovery,results=[];
+ const check=(name,ok)=>{results.push({name,pass:Boolean(ok)});if(!ok)throw new Error(name)};
+ const ocr='Example Person\nExample Organization\n212-555-0100\nperson@example.test';
+ const html='<p>Contact information is below.</p><p><a href="https://example.test"><img src="cid:one.png@id" width="200" height="80"></a></p><p>Another message</p><p><a href="https://example.test"><img src="cid:one.png@id" width="200" height="80"></a></p>';
+ try{
+  let inv=A.inventory(html);let calls=0;let obs=await A.observe(inv,[{id:'one',contentId:'<ONE.PNG@ID>',isInline:true}],()=>{calls++;return ocr});let choices=A.combine(inv,obs,D);
+  check('Linked repeated images retain two distinct physical positions',inv.images.length===2&&inv.images[0].position!==inv.images[1].position&&inv.images.every(x=>x.href==='https://example.test'));
+  check('One OCR observation reused, two signature choices retained',calls===1&&choices.filter(c=>c.kind==='image').length===2);
+  check('Ambiguous attachment filenames are not guessed',!A.matchAttachment({src:'cid:one.png@unknown'},[{name:'one.png',id:'a'},{name:'one.png',id:'b'}]));
+  check('Non-inline attachment is excluded',!A.matchAttachment({src:'cid:one.png@id'},[{contentId:'one.png@id',isInline:false}]));
+  inv=A.inventory('<p><img src="cid:logo.png@id">Sample Person</p><p>Unfamiliar Organization</p><p>212-555-0100</p><p>https://example.test</p>');
+  obs=await A.observe(inv,[{contentId:'logo.png@id'}],()=> 'Example logo'); choices=A.combine(inv,obs,D);
+  check('Same-row logo forms one hybrid signature',choices.length===1&&choices[0].kind==='hybrid'&&choices[0].imageIds.length===1);
+  obs=await A.observe(inv,[{contentId:'logo.png@id'}],()=> 'User Person\nowner@example.test\n212-555-0101');choices=A.combine(inv,obs,D,{ownEmail:'owner@example.test',ownName:'User Person'});
+  check('Own image not attached to another signature',choices.length===1&&choices[0].imageIds.length===0);
+  inv=A.inventory('<p><img src="https://example.test/image.png"><img src="cid:small@id" width="12" height="12"></p>');calls=0;obs=await A.observe(inv,[{contentId:'small@id'}],()=>{calls++;return 'ignored'});
+  check('Remote and tiny images not fetched by recognizer',calls===0&&obs.map(x=>x.status).join(',')==='unavailable,tiny');
+  inv=A.inventory(html);obs=await A.observe(inv,[{contentId:'one.png@id'}],()=>ocr);choices=A.combine(inv,obs,D).filter(c=>c.kind==='image');let chosen=null;D.renderChoices(document,document.getElementById('choices'),choices,c=>chosen=c?.id);
+  const boxes=document.querySelectorAll('#choices input');boxes[0].click();boxes[1].click();check('Checkbox selection remains one at a time',document.querySelectorAll('#choices input:checked').length===1&&chosen===choices[1].id);
+ }catch(err){results.push({name:'Browser exception: '+err.message,pass:false});}
+ window.step1aTestResults=results;document.getElementById('results').textContent=JSON.stringify(results,null,2);
+})();
+</script>
