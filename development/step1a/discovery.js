@@ -69,7 +69,6 @@
       // An explicitly introduced payment destination or web-form field is not a signature.
       if(!all.phone&&!all.email&&all.postal&&/\b(?:check|cheque|payment|deposit)\b.{0,150}\b(?:address|mailed|mail|overnight)\b/i.test(preceding))return;
       if(!all.phone&&!all.email&&block.some(x=>/^page\s+url$/i.test(x.text)))return;
-
       const hasLabel=block.some(x=>!count(evidence(x.text))&&labelText(x.text));
       const oneLine=block.length===1&&evidence(text).email&&evidence(text).phone&&/\p{L}/u.test(text);
       if(own||(!oneLine&&(block.length<2||!hasLabel)))return;
