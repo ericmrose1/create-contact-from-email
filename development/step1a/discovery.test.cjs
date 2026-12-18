@@ -23,3 +23,23 @@ t('own contact is excluded',()=>{
 t('quoted occurrences remain separate',()=>{
   assert.equal(discover({body:'Example Person\nExample Organization\n212-555-0100\nFrom: Other Person\nSent: Today\nExample Person\nExample Organization\n212-555-0100'}).length,2);
 });
+t('repeated signatures without intervening headers remain separate',()=>{
+  const block='Example Person\nExample Organization\n212-555-0100\nperson@example.com';
+  assert.equal(discover({body:block+'\n'+block}).length,2);
+});
+t('split name display label retains original lines',()=>{
+  const c=discover({body:'Given\nFamily\nUnfamiliar Role\n212-555-0100'})[0];
+  assert.equal(c.label,'Given Family');assert.ok(c.preview.startsWith('Given\nFamily'));
+});
+t('short caption does not cut off the opening signature line',()=>{
+  const c=discover({body:'Example Person | Example Organization | Unfamiliar Role\nMaking It Work For Everyone!\n212-555-0100'})[0];
+  assert.ok(c.label.startsWith('Example Person'));assert.ok(c.preview.includes('Making It Work For Everyone!'));
+});
+t('schedule heading and time rows are not signature opening lines',()=>{
+  const c=discover({body:'Next week I am available as follows:\nFriday 11/13 at 11:00am or at 2:00pm\nExample Person\nExample Organization\n212-555-0100'});
+  assert.equal(c.length,1);assert.equal(c[0].label,'Example Person');
+});
+t('closing whitespace is not part of the candidate label',()=>{
+  const c=discover({body:'Some correspondence.\nThank  you\nExample Person\nExample Organization\n212-555-0100'});
+  assert.equal(c.length,1);assert.equal(c[0].label,'Example Person');
+});
