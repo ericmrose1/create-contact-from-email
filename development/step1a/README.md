@@ -13,3 +13,14 @@ Current prototype: development/step1a/discovery.js is an isolated structural can
 Known incomplete work: acquire inline image occurrences from actual HTML/Office attachments, perform preliminary OCR across those occurrences, handle linked and unreadable images, establish hybrid grouping and representation deduplication, distinguish adjacent referrals and short correspondence from signature boundaries, verify selection in Outlook, and complete actual-file regression cases. The current text heuristic can miss labels or include non-signature content. No raw private email fixtures or real contact information should be committed to the public repository.
 
 Do not merge or deploy this prototype. Do not start Step 1B until Step 1A acceptance is established.
+
+
+## Discovery-only lab checkpoint
+
+- Independent HTML image inventory is now implemented in image-inventory.js. It records each occurrence and its enclosing link, matches inline attachment identity conservatively, accepts an injected preliminary recognizer, reuses observations for repeated images without merging occurrences, and associates same-row logo evidence with text candidates. It does not perform detailed parsing.
+- Text boundary improvements separate repeated complete signature blocks, preserve short signature captions, and improve labels for wrapped names. These are structural heuristics, not an exhaustive classification system.
+- Eleven synthetic core tests and eight synthetic browser checks passed. Browser checks exercise linked/repeated images, ambiguous attachment matching, own-image exclusion, hybrid grouping, and single-checkbox selection.
+- Actual private regression work: nineteen original messages were decoded in the working environment. Nine targeted actual-text assertions passed, and one actual EML was tested through its original HTML, separately obtained local Tesseract transcriptions of original images, and browser checkbox rendering. Raw message content and contact details are not in this public repository.
+- Full acceptance is not established. Some original files are not readable in the current working environment, most available MSGs have only an extracted plain-text body so far, and unresolved false positives, adjacent referrals, incomplete hybrid grouping, missing image references and Outlook-native image retrieval remain. No all-fixtures pass or live Outlook compatibility claim is made.
+- To run synthetic tests: node development/step1a/discovery.test.cjs; serve the lab directory locally and open browser-tests.html. The browser test can also be run in a Chromium test harness by loading both scripts and the test HTML into a blank page.
+- Neither app.js nor index.html nor the live v4.0.6 manifest was changed. Do not deploy or advance to Step 1B yet.
