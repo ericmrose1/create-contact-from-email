@@ -52,3 +52,4 @@ async function run(){
  return tests;
 }
 module.exports=run;
+if(require.main===module)run().then(results=>{for(const name of results)console.log("PASS "+name)}).catch(error=>{console.error(error);process.exitCode=1;});
