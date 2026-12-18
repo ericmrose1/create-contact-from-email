@@ -43,3 +43,13 @@ t('closing whitespace is not part of the candidate label',()=>{
   const c=discover({body:'Some correspondence.\nThank  you\nExample Person\nExample Organization\n212-555-0100'});
   assert.equal(c.length,1);assert.equal(c[0].label,'Example Person');
 });
+t('adjacent compact referral cards remain separate',()=>{
+  const c=discover({body:'Example Organization\nPerson Alpha: (212) 555-0100\nalpha@example.test\nOther Organization\nPerson Beta: (212) 555-0101\nbeta@example.test'});
+  assert.equal(c.length,2);assert.equal(c[0].label,'Person Alpha');assert.equal(c[1].label,'Person Beta');
+});
+t('payment destination is not a signature',()=>{
+  assert.equal(discover({body:'If payment by check is mailed, use this address:\nExample Organization\n17 Main Lane, Example City, NY 11743'}).length,0);
+});
+t('a copied form Page URL is not a signature',()=>{
+  assert.equal(discover({body:'1\nPage Url\nhttps://example.test/request'}).length,0);
+});
