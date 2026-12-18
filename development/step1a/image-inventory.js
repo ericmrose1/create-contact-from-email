@@ -6,7 +6,10 @@ const cidKey=s=>{let v=clean(s).replace(/^cid:/i,'').replace(/^<|>$/g,'');try{v=
 const blockTags=new Set(['P','DIV','LI','TR','TABLE','BLOCKQUOTE','SECTION','ARTICLE','ADDRESS','HR','H1','H2','H3','H4','H5','H6']);
 const ignoreTags=new Set(['SCRIPT','STYLE','NOSCRIPT','HEAD','META','LINK','TITLE','XML']);
 function inventory(html,Parser=root.DOMParser){
- const doc=new Parser().parseFromString(String(html||''),'text/html');
+ const template=root.document?.createElement('template');
+ let source;
+ if(template){template.innerHTML=String(html||'');source=template.content;}
+ else source=new Parser().parseFromString(String(html||''),'text/html').body;
  const rows=[''],images=[],occupied=new Set();let row=0;
  const next=()=>{if(clean(rows[row])||occupied.has(row)){rows.push('');row++}};
  const add=s=>{rows[row]+=String(s||'').replace(/[\r\n\t]+/g,' ')};
@@ -16,7 +19,8 @@ function inventory(html,Parser=root.DOMParser){
   const tag=node.tagName.toUpperCase();if(ignoreTags.has(tag))return;
   if(tag==='BR'){next();return}
   if(tag==='IMG'){
-   const src=clean(node.getAttribute('src')),anchor=node.closest('a');
+   const original=clean(node.getAttribute('originalsrc'));
+   const src=/^cid:/i.test(original)?original:clean(node.getAttribute('src')),anchor=node.closest('a');
    const img={id:'img-'+images.length,position:row,src,alt:clean(node.getAttribute('alt')),href:clean(anchor?.getAttribute('href')),width:parseInt(node.getAttribute('width')||node.style?.width||'0',10)||0,height:parseInt(node.getAttribute('height')||node.style?.height||'0',10)||0};
    images.push(img);occupied.add(row);return;
   }
@@ -25,7 +29,7 @@ function inventory(html,Parser=root.DOMParser){
   if(tag==='TD'||tag==='TH')add(' ');
   if(block)next();
  }
- walk(doc.body);
+ for(const child of source.childNodes)walk(child);
  return {body:rows.join('\n'),rows,images};
 }
 function matchAttachment(im,attachments){
@@ -63,16 +67,28 @@ function combine(inv,observations,core,own={}){
   // evidence with a text block on the same physical row. Never infer ownership
   // merely from proximity or a matching company logo.
   const candidate=core.imageChoice(im,own);
-  const local=choices.filter(c=>c.kind!=='image'&&c.start<=im.position&&im.position<=c.end);
+  const local=choices.filter(c=>['text','hybrid'].includes(c.kind)&&c.start<=im.position&&im.position<=c.end);
+  const adjacent=choices.filter(c=>['text','hybrid'].includes(c.kind)&&Math.min(Math.abs(c.start-im.position),Math.abs(c.end-im.position))<=1);
+  const related=[...new Set([...local,...adjacent])];
   if(candidate){
    const emails=s=>String(s||'').toLowerCase().match(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/g)||[];
-   const same=local.filter(c=>emails(c.preview).some(e=>emails(im.discoveryText).includes(e)));
+   const same=related.filter(c=>emails(c.preview).some(e=>emails(im.discoveryText).includes(e)));
    if(same.length===1){same[0].kind='hybrid';same[0].imageIds.push(im.id);}
    else choices.push(candidate);
-  }else if(im.status==='examined'&&im.discoveryText&&local.length===1&&local[0].kind!=='image'){
+  }else if(im.status==='examined'&&im.discoveryText){
    // Attach an inline logo only if the exact row has text within this choice.
    // The logo transcription is not inserted into Notes or interpreted here.
-   if(clean(inv.rows[im.position])){local[0].kind='hybrid';local[0].imageIds.push(im.id);}
+   const brandKey=t=>String(t||'').toLowerCase().replace(/[^a-z0-9]/g,'');
+   const brand=brandKey(im.discoveryText), matching=related.filter(c=>brand.length>=4&&brand.length<=70&&brandKey(c.preview).includes(brand));
+   const target=local.length===1&&clean(inv.rows[im.position])?local[0]:matching.length===1?matching[0]:null;
+   if(target){target.kind='hybrid';target.imageIds.push(im.id);}
+  }else if(im.status==='unavailable'||im.status==='unread'){
+   // Keep an uncertain, unreadable occurrence distinct from confirmed contacts.
+   const before=clean(inv.rows[im.position-1]),onRow=clean(inv.rows[im.position]);
+   const after=clean(inv.rows[im.position+1]);
+   const explicit=/(?:contact (?:information|details)|(?:his|her|their|my) contact (?:is|details)|(?:business|contact) card)\s*[:.]?$/i.test(before+' '+onRow);
+   const footer=(!after||/^(?:From:|Sent:|Subject:|On .+wrote:|Notice:|Confidential|Please consider)/i.test(after));
+   if((explicit||(im.href&&footer))&&(!im.width||im.width>=80)&&(!im.height||im.height>=30))choices.push({id:'possible:'+im.id,kind:'possible-image',start:im.position,end:im.position,imageIds:[im.id],label:'Possible image signature (unreadable)',preview:'The original image could not be retrieved or read. Verify the image in the email.',review:true});
   }
  }
  return choices.sort((a,b)=>a.start-b.start||a.id.localeCompare(b.id));
