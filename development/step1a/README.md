@@ -1,0 +1,15 @@
+# Step 1A discovery laboratory — NOT a release
+
+Baseline: v4.0.6, exact application source retained on main.
+
+Scope: Find every physical signature occurrence throughout an email or chain and present a one-at-a-time checkbox selection. Text, image-only, hyperlinked image, and hybrid signatures must be supported. Preliminary OCR may establish that an image is a signature. Do not assign contact fields, perform detailed OCR, reconcile Notes, query contacts, create contacts, or otherwise change Steps 1B–3.
+
+Discovery must not depend on the current sender's identity or fixed names, occupations, or company dictionaries. A compact signature with limited data can be complete. Preserve layout and physical occurrence identifiers, including separate occurrences that reuse the same graphic. Identify the user's own signatures without dropping third-party signatures in the user's messages.
+
+Acceptance gate: compare every accessible historical email to manually verified expected signature occurrences, including owner, order, image membership, and independent referrals. Do not declare a pass from counts alone. Require no missing or spurious signature choices, preserve the selection UX, and verify on Classic Outlook and Outlook on the web. Unavailable original files and incomplete expected-result inventories remain blockers.
+
+Current prototype: development/step1a/discovery.js is an isolated structural candidate finder. It accepts body text and preliminary OCR observations indexed by physical image position. It is not loaded by the add-in. The synthetic tests cover limited independent discovery behaviors; run with node development/step1a/discovery.test.cjs.
+
+Known incomplete work: acquire inline image occurrences from actual HTML/Office attachments, perform preliminary OCR across those occurrences, handle linked and unreadable images, establish hybrid grouping and representation deduplication, distinguish adjacent referrals and short correspondence from signature boundaries, verify selection in Outlook, and complete actual-file regression cases. The current text heuristic can miss labels or include non-signature content. No raw private email fixtures or real contact information should be committed to the public repository.
+
+Do not merge or deploy this prototype. Do not start Step 1B until Step 1A acceptance is established.
