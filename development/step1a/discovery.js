@@ -37,15 +37,39 @@
     if(!contact&&compactCaption(t))return false;
     return t.length>155||words>16||(!count(e)&&words>3&&/[!?]$/.test(t))||(!count(e)&&words>5&&/[.…]$/.test(t));
   }
+  // Three-line contact cards are identified by their layout and explicit
+  // phone/email, not by a dictionary of occupations, companies or names.
+  function referralSpans(rows){
+    const spans=[];
+    const shortLabel=s=>s.length<=90&&labelText(s)&&!count(evidence(s))&&!prose(s);
+    const compact=rows.map((raw,i)=>({text:visible(raw),i})).filter(x=>!decoration(x.text));
+    for(let j=0;j+2<compact.length;j++){
+      const [a,b,c]=compact.slice(j,j+3), e=evidence(b.text);
+      if(!shortLabel(a.text)||!e.phone||e.email||!/^.{1,70}:\s*\+?\(?\d/.test(b.text)||!/^\S+@\S+\.[a-z]{2,}$/i.test(c.text)||b.i-a.i>4||c.i-b.i>4)continue;
+      const caption=b.text.slice(0,b.text.indexOf(':')).trim();
+      if(!caption||!labelText(caption)||/^(?:phone|telephone|tel|office|mobile|fax|direct|cell|p|m|t|o|f|d|c)$/i.test(caption))continue;
+      spans.push({id:'referral:'+a.i,kind:'text',start:a.i,end:c.i,label:caption,preview:[a.text,b.text,c.text].join('\n'),review:true});j+=2;
+    }return spans;
+  }
   function textChoices(body,{ownEmail='',ownName=''}={}){
     const rows=String(body||'').replace(/\r\n?/g,'\n').split('\n'), out=[];
     let run=[];
+    const referrals=referralSpans(rows);
+    const ownBlock=text=>ownEmail&&text.toLowerCase().includes(ownEmail.toLowerCase())||ownName&&text.split('\n').some(x=>lineKey(x)===lineKey(ownName));
+    const referralRows=new Set(referrals.flatMap(c=>Array.from({length:c.end-c.start+1},(_,i)=>c.start+i)));
+    out.push(...referrals.filter(c=>!ownBlock(c.preview)));
     const emit=block=>{
       if(!block.length)return;
       const first=block.findIndex(r=>count(evidence(r.text))>0);
       if(first<0)return;
       const text=block.map(x=>x.text).join('\n');
-      const own=ownEmail&&text.toLowerCase().includes(ownEmail.toLowerCase())||ownName&&block.some(x=>x.text.toLowerCase()===ownName.toLowerCase());
+      const own=ownBlock(text);
+      const all=evidence(text);
+      const preceding=rows.slice(Math.max(0,block[0].i-6),block[0].i).join(' ');
+      // An explicitly introduced payment destination or web-form field is not a signature.
+      if(!all.phone&&!all.email&&all.postal&&/\b(?:check|cheque|payment|deposit)\b.{0,150}\b(?:address|mailed|mail|overnight)\b/i.test(preceding))return;
+      if(!all.phone&&!all.email&&block.some(x=>/^page\s+url$/i.test(x.text)))return;
+
       const hasLabel=block.some(x=>!count(evidence(x.text))&&labelText(x.text));
       const oneLine=block.length===1&&evidence(text).email&&evidence(text).phone&&/\p{L}/u.test(text);
       if(own||(!oneLine&&(block.length<2||!hasLabel)))return;
@@ -71,10 +95,11 @@
       emit(run.slice(start));run=[];
     };
     rows.forEach((raw,i)=>{
+      if(referralRows.has(i)){flush();return;}
       const t=visible(raw);if(decoration(t))return;
       if(prose(t)){flush();return;}
       run.push({text:t,i});
-    });flush();return out;
+    });flush();return out.sort((a,b)=>a.start-b.start);
   }
   function imageChoice(image,{ownEmail='',ownName=''}={}){
     const text=String(image.discoveryText||'').trim(), cues=evidence(text);
