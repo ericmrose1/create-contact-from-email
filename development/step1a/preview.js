@@ -1,4 +1,4 @@
-/* Read-only Step 1A preview. The v4.0.6 contact workflow is not called here. */
+/* Accepted Step 1A Outlook discovery. UI is provided by app.js. */
 (function(root){
 'use strict';
 const $=id=>document.getElementById(id);
@@ -56,35 +56,7 @@ async function discoverItem(item,own,onProgress){
  };
  let observations=[];try{observations=await A.observe(inv,attachments,recognizer);}finally{if(worker)try{await timeout(worker.terminate(),10000,'OCR shutdown timed out')}catch(_){};}
  const choices=A.combine(inv,observations,D,own).map(c=>({...c,context:c.kind==='image'||c.kind==='possible-image'?contextAt(inv.rows,c.start,item.from?.displayName||''):''}));
- return {choices,images:observations,bodySource:html.trim()?'HTML':'plain text'};
+ return {choices,images:observations,rows:inv.rows,bodySource:html.trim()?'HTML':'plain text'};
 }
-function mount(){
- if($('step1a-launch')||!$('status'))return;
- const style=document.createElement('style');style.textContent='body[data-step1a-preview="on"] #candidateSection,body[data-step1a-preview="on"] #reviewSection,body[data-step1a-preview="on"] #authSetup,body[data-step1a-preview="on"] #status,body[data-step1a-preview="on"] #step1a-launch{display:none!important}.step1a-label{font-weight:600}.step1a-preview pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:130px;overflow:auto;font:inherit;font-size:11px;margin:6px 0}.step1a-preview .candidate{margin:8px 0}';document.head.append(style);
- const launch=document.createElement('button');launch.id='step1a-launch';launch.className='btn';launch.type='button';launch.textContent='Test Step 1A — discovery only';$('status').insertAdjacentElement('afterend',launch);
- const panel=document.createElement('section');panel.id='step1a-preview';panel.className='step1a-preview';panel.hidden=true;
- panel.innerHTML='<h2>Step 1A — signature discovery test</h2><div class="muted">Read-only preview. Select one signature to test the list. No contact fields will be parsed, and nothing will be saved to Outlook.</div><div class="toolbar"><button type="button" class="btn" id="step1a-return">Return to v4.0.6</button><button type="button" class="btn" id="step1a-rescan">Scan again</button></div><div id="step1a-status" class="status" role="status"></div><div id="step1a-choices"></div><div id="step1a-selected" class="muted"></div>';
- launch.insertAdjacentElement('afterend',panel);let active=false,generation=0,busy=false;
- async function scan(){
-  if(busy)return;busy=true;const mine=++generation;const item=Office.context.mailbox.item;const status=$('step1a-status');const host=$('step1a-choices');host.replaceChildren();$('step1a-selected').textContent='';$('step1a-rescan').disabled=true;launch.disabled=true;
-  const update=v=>{if(active&&mine===generation)status.textContent=v;};update('Reading the full email chain…');
-  try{
-   if(!item||!item.body)throw new Error('Open an email message first.');
-   const profile=Office.context.mailbox.userProfile||{};const own={ownEmail:profile.emailAddress||'',ownName:profile.displayName||''};
-   const result=await discoverItem(item,own,update);
-   if(!active||mine!==generation)return;
-   const current=Office.context.mailbox.item;if(item.itemId&&current?.itemId&&item.itemId!==current.itemId){update('The open email changed. Scan again.');return;}
-   const unread=result.images.filter(x=>x.status==='unavailable'||x.status==='unread').length;
-   update('Found '+result.choices.length+' possible signature occurrence(s). '+result.images.length+' inline image(s) examined or inventoried.'+(unread?' '+unread+' image(s) could not be read; some signatures may be missing.':'')+(result.bodySource==='plain text'?' Outlook supplied only plain text; image positions are unavailable.':''));
-   root.Step1ADiscovery.renderChoices(document,host,result.choices,c=>{$('step1a-selected').textContent=c?'Selected: '+c.label+' — Step 1A test only.':'';});
-   Array.from(host.children).forEach((card,i)=>{const c=result.choices[i];card.className='candidate';const note=document.createElement('div');note.className='muted';note.textContent=({'text':'Text','image':'Image only','hybrid':'Text + image','possible-image':'Possible image — unreadable'})[c.kind]||c.kind;if(c.context)note.textContent+=' | Message context: '+c.context;card.insertBefore(note,card.querySelector('pre'));});
-  }catch(e){update('Discovery test could not finish: '+(e.message||String(e)));}
-  finally{busy=false;$('step1a-rescan').disabled=false;launch.disabled=false;}
- }
- launch.onclick=()=>{if(busy)return;active=true;panel.hidden=false;document.body.dataset.step1aPreview='on';scan();};
- $('step1a-return').onclick=()=>{active=false;generation++;panel.hidden=true;delete document.body.dataset.step1aPreview;};
- $('step1a-rescan').onclick=scan;
-}
-root.Step1APreview={discoverItem,mount};
-if(root.Office)Office.onReady(info=>{if(info.host===Office.HostType.Outlook)mount()});
+root.Step1AOutlook={discoverItem};
 })(window);
