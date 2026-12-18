@@ -2047,7 +2047,7 @@ function renderCandidates(){
       ? `<div class="muted">Contact information found in message</div>`
       : (lab.total>1?`<div class="muted">Signature occurrence ${lab.n} of ${lab.total}</div>`:`<div class="muted">Signature occurrence</div>`);
     const el=document.createElement("div");el.className="candidate";
-    el.innerHTML=`<div class="candidate-head"><input type="checkbox" data-candidate="${i}"><div><div class="candidate-name">${html(c.name||"Unknown sender")}</div><div class="muted">${html(c.email||"No email found")}</div>${occ}</div></div><div class="preview">${html(c.parsed.signature||"No contact block confidently found")}</div>`;
+    el.innerHTML=`<div class="candidate-head"><input type="checkbox" data-candidate="${i}"><div><div class="candidate-name">${html(c.name||"Unknown sender")}</div><div class="muted">${html(c.email||"No email found")}</div>${occ}${c.discoveryKind==="image"?`<div class="muted">Image signature — preliminary OCR</div>`:c.discoveryKind==="hybrid"?`<div class="muted">Text and image — preliminary OCR</div>`:c.discoveryKind==="possible-image"?`<div class="muted">Possible image signature — unreadable</div>`:""}</div></div><div class="preview">${html(c.text||"No contact block confidently found")}</div>`;
     const cb=el.querySelector('input[data-candidate]');cb.addEventListener("change",()=>{if(!cb.checked)return;document.querySelectorAll('input[data-candidate]').forEach(x=>{if(x!==cb)x.checked=false})});box.appendChild(el)
   });
   $("candidateSection").hidden=false
@@ -2403,67 +2403,98 @@ function signatureDiscoveryText(body){
   }).join("\n");
 }
 
-async function scan(){try{
-  status("Reading the current email chain…");$("reviewSection").hidden=true;
-  const item=Office.context.mailbox.item;if(!item||item.itemType!==Office.MailboxEnums.ItemType.Message)throw new Error("Open or select an email message first.");
-  const from=item.from||{},body=await readBody(item);const myEmail=(Office.context.mailbox.userProfile?.emailAddress||"").toLowerCase();
-
-  const textBody=body.text||body.plainText||"";
-  const textSignatureBody=signatureDiscoveryText(textBody);
-  const textSignatures=structuredDiscoverSignatures(
-    textSignatureBody,from.displayName||"",from.emailAddress||"",myEmail
-  );
-
-  const htmlVisible=body.html?htmlBodyToText(body.html):"";
-  const htmlSignatureVisible=signatureDiscoveryText(htmlVisible);
-  const htmlSignatures=htmlSignatureVisible
-    ? structuredDiscoverSignatures(htmlSignatureVisible,from.displayName||"",from.emailAddress||"",myEmail)
-    : [];
-
-  // Never let one representation replace the other wholesale. Preserve the
-  // Text candidate when both representations see the same physical occurrence,
-  // and add only occurrences visible in HTML but missing from Text.
-  let signatureCandidates=mergeSignatureCandidateRepresentations(
-    textSignatureBody,textSignatures,
-    htmlSignatureVisible,htmlSignatures,
-    from.displayName||"",from.emailAddress||""
-  );
-
-  // Referred contacts remain an independent candidate source.
-  let referralCandidates=referredContactCandidates(textBody,myEmail);
-  if(!referralCandidates.length&&htmlVisible)referralCandidates=referredContactCandidates(htmlVisible,myEmail);
-
-  if(!signatureCandidates.length){
-    try{
-      const ocr=await imageSignatureCandidate(item,body.html||"",from.displayName||"",from.emailAddress||"",myEmail);
-      if(ocr)signatureCandidates=[ocr];
-    }catch(ocrErr){console.warn("Image signature OCR fallback failed",ocrErr)}
-  }
-
-  candidates=[...signatureCandidates,...referralCandidates];
-
-  candidates=candidates.map(c=>{
-    if(!c?.parsed)return c;
-    if(c.candidateType!=="referral"){
-      // Stage 2: parse the already-frozen Stage 1 block.  Parsing may populate
-      // fields, but it must not alter the preserved source signature.
-      const sourceBlock=c.rawSignatureBlock||c.parsed.signature||c.text||"";
-      const visibleIdentity=(c.name&&looksLikePersonName(c.name)?c.name:"")||inferPersonName(sourceBlock)||c.name||[c.parsed.givenName,c.parsed.middleName,c.parsed.surname].filter(Boolean).join(" ");
-      const reparsed=v4ContactFromSignature(visibleIdentity,c.email||c.parsed.email||"",sourceBlock);
-      reparsed.signature=sourceBlock;
-      reparsed.personalNotes=compactSignatureNotes(sourceBlock);
-      reparsed._debug={...(c.parsed._debug||{}),...(reparsed._debug||{}),source:"Stage 2 parse of immutable signature block"};
-      c.name=visibleIdentity||c.name;
-      c.text=sourceBlock;
-      c.parsed=reparsed;
-    }
-    if(c.candidateType==="referral")c.parsed.personalNotes=compactSignatureNotes(c.parsed.signature||"");
-    return c
+// Normal workflow uses the accepted Step 1A occurrence list. Do not parse
+// fields until a single signature has been selected.
+let step1aScanBusy=false,step1aCompareBusy=false;
+function step1aCandidates(result,item,own){
+  return result.choices.map(choice=>{
+    const text=String(choice.preview||"");
+    return {
+      name:choice.label||"Unidentified signature",email:cleanEmail(text),text,
+      candidateType:choice.id.startsWith("referral:")?"referral":"signature",
+      discoveryKind:choice.kind,occurrenceKey:choice.id,physicalOccurrence:true,
+      discovery:choice,sourceRows:result.rows||[],sourceImages:result.images.filter(im=>(choice.imageIds||[]).includes(im.id)),
+      sourceItemId:item.itemId||"",sourceSender:{name:item.from?.displayName||"",email:item.from?.emailAddress||""},ownEmail:own.ownEmail||""
+    };
   });
-
-  renderCandidates();
-  status(`Found ${candidates.length} contact choice${candidates.length===1?"":"s"}. Select one to process. Your own messages/signature are ignored.`,candidates.length?"ok":"error");
-}catch(e){status(e.message||String(e),"error")}}
+}
+// Interim handoff to the existing contact parser. The original image
+// occurrence is retained; its preliminary OCR is not yet detailed Step 1B OCR.
+function step1aSelectedText(c){
+  if(c.discoveryKind==="possible-image")throw new Error("The original signature image could not be read. Scan again or use a readable original email before creating this contact.");
+  const visible=String(c.text||"");
+  if(c.discoveryKind!=="hybrid")return visible;
+  // Merge only the associated graphics. Place new OCR lines near their row
+  // positions where the visible lines can be mapped unambiguously.
+  const lines=visible.split("\n"),key=v=>String(v||"").replace(/\u00a0/g," ").trim().replace(/\s+/g," ").toLowerCase();
+  const seen=new Set(lines.map(key).filter(Boolean));
+  const slots=new Map();
+  const positions=[];let cursor=c.discovery.start;
+  for(const line of lines){
+    let found=-1;
+    for(let p=cursor;p<=c.discovery.end;p++){
+      if(key(c.sourceRows[p])===key(line)){found=p;cursor=p+1;break;}
+    }
+    positions.push(found);
+  }
+  for(const im of c.sourceImages){
+    const ix=positions.findIndex(p=>p>=im.position);
+    const slot=ix<0?lines.length:ix;
+    if(!slots.has(slot))slots.set(slot,[]);
+    for(const line of String(im.discoveryText||"").split(/\r?\n/)){
+      const k=key(line);if(!k||seen.has(k))continue;seen.add(k);slots.get(slot).push(line.trim());
+    }
+  }
+  const out=[];for(let i=0;i<=lines.length;i++){out.push(...(slots.get(i)||[]));if(i<lines.length)out.push(lines[i]);}
+  return out.join("\n");
+}
+function step1aPrepareSelected(c){
+  const sourceBlock=step1aSelectedText(c);
+  if(!sourceBlock.trim())throw new Error("No readable signature text is available for this occurrence.");
+  const isImage=c.discoveryKind==="image"||c.discoveryKind==="hybrid";
+  if(c.candidateType==="referral"&&!isImage){
+    const refs=referredContactCandidates(sourceBlock,c.ownEmail);
+    if(refs.length===1){const match=refs[0];return {...c,name:match.name,email:match.email,text:sourceBlock,parsed:{...match.parsed,signature:sourceBlock,personalNotes:compactSignatureNotes(sourceBlock)}};}
+  }
+  const candidateName=personNameFromLine(c.name||"");
+  const firstNamePart=String(c.name||"").split(",")[0].trim();
+  const visibleIdentity=candidateName||inferPersonName(sourceBlock)||personNameFromLine(firstNamePart)||"";
+  let email=cleanEmail(sourceBlock);
+  // Sender metadata can supplement a selected text signature only if its
+  // visible identity exactly agrees with the sender. Never use it as an image
+  // signature's identity, nor as a criterion for discovery.
+  const nameKey=v=>cleanName(v||"").toLowerCase().replace(/[^a-z0-9]/g,"");
+  if(!email&&!isImage&&visibleIdentity&&nameKey(visibleIdentity)===nameKey(c.sourceSender?.name))email=cleanEmail(c.sourceSender?.email);
+  const parsed=v4ContactFromSignature(visibleIdentity,email,sourceBlock);
+  parsed.signature=sourceBlock;parsed.personalNotes=compactSignatureNotes(sourceBlock);
+  parsed._debug={...(parsed._debug||{}),source:isImage?"Selected occurrence; preliminary OCR (Step 1B pending)":"Selected Step 1A text occurrence"};
+  if(isImage)parsed._preliminaryOcr=true;
+  return {...c,name:visibleIdentity||c.name,email:parsed.email||email,text:sourceBlock,parsed};
+}
+async function scan(){
+  if(step1aScanBusy||step1aCompareBusy)return;
+  step1aScanBusy=true;
+  try{
+    status("Reading the current email chain…");
+    $("reviewSection").hidden=true;$("candidateSection").hidden=true;
+    $("compareSelected").disabled=true;candidates=[];window.__reviewItems=[];
+    const item=Office.context.mailbox.item;
+    if(!item||item.itemType!==Office.MailboxEnums.ItemType.Message)throw new Error("Open or select an email message first.");
+    const profile=Office.context.mailbox.userProfile||{};
+    const own={ownEmail:profile.emailAddress||"",ownName:profile.displayName||""};
+    if(!window.Step1AOutlook?.discoverItem)throw new Error("Signature discovery did not load. Reopen the add-in.");
+    const result=await window.Step1AOutlook.discoverItem(item,own,msg=>status(msg));
+    const current=Office.context.mailbox.item;
+    if(item.itemId&&current?.itemId&&item.itemId!==current.itemId)throw new Error("The open email changed. Scan again.");
+    candidates=step1aCandidates(result,item,own);
+    renderCandidates();
+    const unread=result.images.filter(im=>im.status==="unread"||im.status==="unavailable").length;
+    const warning=unread?" "+unread+" embedded image(s) could not be read; some signatures may be missing.":"";
+    const plain=result.bodySource==="plain text"?" Outlook returned only plain text; embedded image positions are unavailable.":"";
+    status("Found "+candidates.length+" contact choice"+(candidates.length===1?"":"s")+". Select one to process."+warning+plain,candidates.length?"ok":"error");
+  }catch(e){status(e.message||String(e),"error");$("candidateSection").hidden=false;renderCandidates();}
+  finally{step1aScanBusy=false;$("compareSelected").disabled=!candidates.length;}
+}
 const APP_CLIENT_ID="aaaad2a2-1ca4-4d45-8b8d-21c56f2c4137";
 function clientId(){return APP_CLIENT_ID}
 function showAuthSetup(){$("authSetup").hidden=true;$("clientId").value=APP_CLIENT_ID}
@@ -2521,7 +2552,7 @@ function renderReviews(items){
       actionArea=`<div class="toolbar"><button class="btn primary" data-action="create" data-index="${idx}">Create Contact</button><button class="btn" data-action="skip" data-index="${idx}">Skip</button></div>`;
     }
 
-    el.innerHTML=`${badge}<div class="candidate-name" style="margin-top:6px">${html([p.givenName,p.middleName,p.surname].filter(Boolean).join(" ")||it.name)}</div><div class="muted">${html(p.email||it.email||"")}</div><div class="signature-sticky"><div class="sig-title">Original signature block from email — compacted in Notes</div><pre>${html(p.signature||"No signature block confidently found")}</pre></div>${unaccountedSignaturePanel(p)}${diagnosticPanel(p)}${editableFields(p,idx,null)}${actionArea}`;
+    el.innerHTML=`${badge}<div class="candidate-name" style="margin-top:6px">${html([p.givenName,p.middleName,p.surname].filter(Boolean).join(" ")||it.name)}</div><div class="muted">${html(p.email||it.email||"")}</div><div class="signature-sticky"><div class="sig-title">Original signature block from email — compacted in Notes</div><pre>${html(p.signature||"No signature block confidently found")}</pre></div>${p._preliminaryOcr?`<div class="unaccounted has-content"><b>Preliminary OCR — please verify all fields and Notes against the original image.</b><div class="muted">Detailed selected-signature OCR (Step 1B) is not yet implemented.</div></div>`:""}${unaccountedSignaturePanel(p)}${diagnosticPanel(p)}${editableFields(p,idx,null)}${actionArea}`;
     box.appendChild(el);
   });
   $("reviewSection").hidden=false;
@@ -2538,12 +2569,27 @@ function renderReviews(items){
 function currentParsed(idx){const d={};document.querySelectorAll(`[data-review="${idx}"][data-field]`).forEach(i=>d[i.dataset.field]=i.value.trim());d.businessPhone=phoneForOutlook(d.businessPhone);d.mobilePhone=phoneForOutlook(d.mobilePhone);d.businessFax=phoneForOutlook(d.businessFax);return d}
 function finishCard(idx,label){const c=document.querySelector(`[data-review-card="${idx}"]`);c.classList.add("done");c.querySelectorAll("button").forEach(b=>b.disabled=true);const span=document.createElement("span");span.className="badge done";span.textContent=label;c.prepend(span)}
 async function handleAction(ev){const action=ev.currentTarget.dataset.action,idx=Number(ev.currentTarget.dataset.index),item=window.__reviewItems[idx];if(action==="skip"){finishCard(idx,"Skipped");return}try{ev.currentTarget.disabled=true;status(action==="create"?"Creating Outlook contact…":"Updating Outlook contact…");const p=currentParsed(idx);if(action==="create"){await graph("/me/contacts",{method:"POST",body:JSON.stringify(graphPayload(p))});finishCard(idx,"Created");status("Contact created in Outlook Contacts.","ok")}else{const selected=new Set([...document.querySelectorAll(`input[data-diff="${idx}"]:checked`)].map(x=>x.dataset.key));if(!selected.size)throw new Error("Check at least one field to update.");await graph(`/me/contacts/${encodeURIComponent(item.match.contact.id)}`,{method:"PATCH",body:JSON.stringify(graphPayload(p,selected,existingFlat(item.match.contact)))});finishCard(idx,"Updated");status("Existing Outlook contact updated.","ok")}}catch(e){ev.currentTarget.disabled=false;status(e.message||String(e),"error")}}
-async function compareSelected(){try{
-  const selected=[...document.querySelectorAll("input[data-candidate]:checked")].map(x=>candidates[Number(x.dataset.candidate)]);
-  if(selected.length!==1)throw new Error("Select exactly one signature block to process.");
-  if(!clientId()){showAuthSetup();throw new Error("Complete the one-time Microsoft Contacts setup first.")}
-  status("Signing in to Microsoft and checking Outlook Contacts…");graphContacts=await loadContacts();const items=selected.map(c=>({...c,match:matchContact(c.parsed)}));window.__reviewItems=items;renderReviews(items);status(`Compared the selected signature with ${graphContacts.length} Outlook contact${graphContacts.length===1?"":"s"}.`,"ok")
-}catch(e){status(e.message||String(e),"error")}}
+async function compareSelected(){
+  if(step1aCompareBusy||step1aScanBusy)return;
+  step1aCompareBusy=true;$("compareSelected").disabled=true;
+  try{
+    const selected=[...document.querySelectorAll("input[data-candidate]:checked")].map(x=>candidates[Number(x.dataset.candidate)]);
+    if(selected.length!==1||!selected[0])throw new Error("Select exactly one signature block to process.");
+    const chosen=selected[0],current=Office.context.mailbox.item;
+    if(chosen.sourceItemId&&current?.itemId&&chosen.sourceItemId!==current.itemId)throw new Error("The open email changed. Scan again.");
+    if(!clientId()){showAuthSetup();throw new Error("Complete the one-time Microsoft Contacts setup first.")}
+    $("reviewSection").hidden=true;window.__reviewItems=[];
+    const prepared=step1aPrepareSelected(chosen);
+    status("Signing in to Microsoft and checking Outlook Contacts…");
+    graphContacts=await loadContacts();
+    const latest=Office.context.mailbox.item;
+    if(chosen.sourceItemId&&latest?.itemId&&chosen.sourceItemId!==latest.itemId)throw new Error("The open email changed. Scan again.");
+    const items=[{...prepared,match:matchContact(prepared.parsed)}];
+    window.__reviewItems=items;renderReviews(items);
+    status("Compared the selected signature with "+graphContacts.length+" Outlook contact"+(graphContacts.length===1?"":"s")+".","ok");
+  }catch(e){status(e.message||String(e),"error")}
+  finally{step1aCompareBusy=false;$("compareSelected").disabled=!candidates.length;}
+}
 Office.onReady(async info=>{if(info.host!==Office.HostType.Outlook){status("This page must be opened from the Outlook add-in.","error");return}showAuthSetup();$("saveClientId").addEventListener("click",()=>showAuthSetup());$("selectAll").addEventListener("click",()=>document.querySelectorAll("input[data-candidate]").forEach(x=>x.checked=false));$("scanAgain").addEventListener("click",scan);$("compareSelected").addEventListener("click",compareSelected);await scan()});
 
 
