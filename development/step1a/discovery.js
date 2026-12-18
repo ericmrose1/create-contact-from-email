@@ -14,32 +14,61 @@
   }
   const count = e=>Object.values(e).filter(Boolean).length;
   const header = s=>/^(?:(?:From|Sent|To|Cc|Bcc|Subject|Date):\s|On .{1,200}wrote:)/i.test(s);
-  const boundary = s=>header(s)||/^(?:CONFIDENTIALITY NOTICE|DISCLAIMER|CAUTION:|EXTERNAL\b|[-_]{5,}|Please consider the environment)/i.test(s);
-  const closing = s=>/^[?•*\s]*(?:thanks|thank you|kind regards|best regards|regards|sincerely|best)[!,.\s]*$/i.test(s);
+  const boundary = s=>header(s)||/^(?:CONFIDENTIALITY NOTICE|DISCLAIMER|CAUTION:|\[?EXTERNAL\b|[-_]{5,}|Please consider the environment)/i.test(s);
+  const closing = s=>/^[?•*\s]*(?:thanks|thank you|kind regards|best regards|regards|sincerely|respectfully|best)[!,.\s]*$/i.test(s.replace(/\s+/g,' '));
   const decoration = s=>!s||/^[?\s_=*\-•|]+$/.test(s)||/^\[cid:[^\]]+\]$/i.test(s)||/^<[^<>]+\.(?:png|jpe?g|gif|pdf)>$/i.test(s)||/^\[Application\b.*description automatically generated.*\]/i.test(s);
+  // Layout clues are not a dictionary of possible names, companies or titles.
+  const lineKey=s=>visible(s).replace(/\s+/g,' ').toLowerCase();
+  const labelText=s=>/\p{L}/u.test(s)&&!/^\s*(?:\d+\s*[:.)]?\s*|[=*_\-•|]+\s*[\p{L}]?\s*[=*_\-•|]+)$/u.test(s);
+  function compactCaption(s){
+    const words=s.match(/\p{L}[\p{L}'’\-]*/gu)||[];
+    return words.length>=2&&words.length<=10&&words.filter(w=>/^\p{Lu}/u.test(w)).length>=Math.ceil(words.length*0.75)&&!/[\d@]/.test(s);
+  }
   function prose(s){
     if(boundary(s)||closing(s))return true;
     const t=s.replace(/https?:\/\/\S+/gi,'');
     const words=t.trim().split(/\s+/).length;
-    const e=evidence(s);
+    const e=evidence(s), contact=e.email||e.phone||e.web;
     if(/^(?:hi|hello|dear|good morning|good afternoon)\b/i.test(t))return true;
+    if(!contact&&(/(?:[$€£]\s*\d|\b\d{1,2}:\d{2}\s*(?:am|pm)\b|\b\d{1,2}\/\d{1,2}\s+(?:at|and|between)\b)/i.test(t)||(/:\s*$/.test(t)&&words>=2)))return true;
     if(e.postal&&!/\b(?:I|we|you|he|she|they)\b/i.test(t)&&words<=30)return false;
-    return t.length>155||words>16||(!count(e)&&words>3&&/[!?]$/.test(t))||(!count(e)&&words>5&&/\.$/.test(t));
+    // Short formatted captions can be part of a signature; punctuation alone
+    // is not sufficient to sever the preceding text from its contact details.
+    if(!contact&&compactCaption(t))return false;
+    return t.length>155||words>16||(!count(e)&&words>3&&/[!?]$/.test(t))||(!count(e)&&words>5&&/[.…]$/.test(t));
   }
   function textChoices(body,{ownEmail='',ownName=''}={}){
     const rows=String(body||'').replace(/\r\n?/g,'\n').split('\n'), out=[];
     let run=[];
+    const emit=block=>{
+      if(!block.length)return;
+      const first=block.findIndex(r=>count(evidence(r.text))>0);
+      if(first<0)return;
+      const text=block.map(x=>x.text).join('\n');
+      const own=ownEmail&&text.toLowerCase().includes(ownEmail.toLowerCase())||ownName&&block.some(x=>x.text.toLowerCase()===ownName.toLowerCase());
+      const hasLabel=block.some(x=>!count(evidence(x.text))&&labelText(x.text));
+      const oneLine=block.length===1&&evidence(text).email&&evidence(text).phone&&/\p{L}/u.test(text);
+      if(own||(!oneLine&&(block.length<2||!hasLabel)))return;
+      const labelAt=block.findIndex(x=>!count(evidence(x.text))&&labelText(x.text));
+      let label=block[labelAt<0?0:labelAt].text;
+      // Outlook text can wrap the two words of a name onto separate rows.
+      // This is a display label only; preserve every source row in preview.
+      if(labelAt>=0&&/^\p{Lu}[\p{L}'’\-]+$/u.test(label)&&/^\p{Lu}[\p{L}'’\-]+$/u.test(block[labelAt+1]?.text||''))label+=' '+block[labelAt+1].text;
+      out.push({id:'text:'+block[0].i,kind:'text',start:block[0].i,end:block.at(-1).i,preview:text,label,review:true});
+    };
     const flush=()=>{
       if(!run.length)return;
-      const first=run.findIndex(r=>count(evidence(r.text))>0);
-      if(first>=0&&run.length>1){
-        const block=run.slice();
-        const text=block.map(x=>x.text).join('\n');
-        const own=ownEmail&&text.toLowerCase().includes(ownEmail.toLowerCase())||ownName&&block.some(x=>x.text.toLowerCase()===ownName.toLowerCase());
-        const hasLabel=block.some(x=>!count(evidence(x.text))&&/\p{L}/u.test(x.text));
-        if(!own&&hasLabel)out.push({id:'text:'+block[0].i,kind:'text',start:block[0].i,end:block.at(-1).i,preview:text,label:block[0].text,review:true});
+      // Repeated, complete, visually identical signatures remain distinct even
+      // without a mail header between them. Require a repeated opening line
+      // and independent contact evidence on both sides; no name comparison.
+      let start=0;
+      for(let j=1;j<run.length;j++){
+        if(lineKey(run[j].text)!==lineKey(run[start].text)||count(evidence(run[j].text)))continue;
+        if(run.slice(start,j).some(x=>{const e=evidence(x.text);return e.phone||e.email})&&run.slice(j+1).some(x=>{const e=evidence(x.text);return e.phone||e.email})){
+          emit(run.slice(start,j));start=j;
+        }
       }
-      run=[];
+      emit(run.slice(start));run=[];
     };
     rows.forEach((raw,i)=>{
       const t=visible(raw);if(decoration(t))return;
