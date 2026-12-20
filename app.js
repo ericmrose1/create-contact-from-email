@@ -2506,7 +2506,13 @@ function step1aPrepareSelected(c){
   // Do not interpret a title by itself as a person's name.
   const credentialName=selectedLines.map(credentialIdentity).find(Boolean)||"";
   const candidateName=standaloneRole(c.name)? "":personNameFromLine(c.name||"");
-  const visibleIdentity=credentialName||candidateName||inferPersonName(sourceBlock)||"";
+  // A preliminary label may have been derived from an inferior OCR pass.
+  // Use the selected transcription as the identity source for image-only
+  // signatures; never import the email sender's identity.
+  const imageName=c.discoveryKind==="image"
+    ? (inferPersonName(sourceBlock)||personNameFromLine(selectedLines[0]||""))
+    : "";
+  const visibleIdentity=credentialName||(c.discoveryKind==="image"?imageName:candidateName||inferPersonName(sourceBlock))||"";
   let email=cleanEmail(sourceBlock);
   // Sender metadata can supplement a selected text signature only if its
   // visible identity exactly agrees with the sender. Never use it as an image
