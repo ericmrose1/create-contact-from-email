@@ -172,9 +172,15 @@ function signatureNameFromLine(line){
   if(split&&split.name)return split.name;
   return looksLikePersonName(raw)?raw:"";
 }
+// Use the existing role vocabulary only to prevent a recognized complete
+// role from being split into a fictitious person's name.
+function standaloneRole(line){
+  const v=String(line||"").trim().toLowerCase().replace(/\s+/g," ");
+  return TITLE_WORDS.some(t=>t===v);
+}
 function splitNameTitleLine(line){
   const raw=String(line||"").replace(/\s+/g," ").trim();
-  if(!raw || isClosingPhrase(raw))return null;
+  if(!raw || isClosingPhrase(raw)||standaloneRole(raw))return null;
 
   // Delimited name/title: "Linda Shin | Associate"
   const pieces=raw.split(/\s*(?:\||•|·|—|–)\s*/).map(x=>x.trim()).filter(Boolean);
@@ -272,6 +278,8 @@ function title(sig,authoritativeName=""){
       }
     }
 
+    // A complete recognized role has no personal-name prefix.
+    if(standaloneRole(raw))return raw;
     // Last-resort same-line nickname/full-name split.
     const words=raw.split(/\s+/).filter(Boolean);
     for(let n=2;n<=Math.min(4,words.length-1);n++){
@@ -352,10 +360,18 @@ function personNameFromLine(line){
   const split=splitNameTitleLine(raw);
   return split?split.name:"";
 }
+function credentialIdentity(line){
+  const raw=String(line||"").trim();
+  const comma=raw.indexOf(",");
+  if(comma<1)return "";
+  const first=raw.slice(0,comma).trim(),tail=raw.slice(comma+1).trim();
+  return looksLikePersonName(first)&&!standaloneRole(first)&&v4CredentialList(tail).length?first:"";
+}
 function inferPersonName(sig){
   const lines=norm(sig).split("\n").map(x=>x.trim()).filter(Boolean);
   for(let i=0;i<Math.min(lines.length,12);i++){
-    if(isClosingPhrase(lines[i]))continue;
+    if(isClosingPhrase(lines[i])||standaloneRole(lines[i]))continue;
+    const credentialName=credentialIdentity(lines[i]);if(credentialName)return credentialName;
     const split=splitNameTitleLine(lines[i]);
     if(split&&split.name)return split.name;
     const found=personNameFromLine(lines[i]);
@@ -835,6 +851,11 @@ function v4LooksCredentialPart(value){
     return true;
   if(structuredCompanyEvidence(raw))return false;
   if(/^(?:[A-Z]\.?){2,7}$/.test(raw) && !V4_CREDENTIAL_EXCLUSIONS.has(up))return true;
+  // Mixed-case initialisms and joined credential abbreviations, e.g.
+  // abbreviated qualification tokens with a lower-case specialization.
+  if(/^[A-Za-z]{2,10}(?:\+[A-Za-z]{1,8})?$/.test(raw)&&/[A-Z]/.test(raw)&&
+     (raw.match(/[A-Z]/g)||[]).length>=3&&(raw.match(/[a-z]/g)||[]).length<=2&&
+     (/[a-z]/.test(raw)||raw.includes("+")))return true;
   return false;
 }
 
@@ -1254,6 +1275,26 @@ function v4FillPartialAddress(parsed,signatureText){
         parsed.countryOrRegion=parsed.countryOrRegion||"United States";
         return parsed;
       }
+    }
+  }
+  // A location may be complete as city + state alone. Treat each delimited
+  // piece independently; a website on the same line is not address text.
+  // Do not guess among multiple office locations or override a full address.
+  if(!parsed.city&&!parsed.state&&(!parsed.countryOrRegion||parsed.countryOrRegion==="United States")){
+    const found=new Map();
+    for(const line of lines){
+      for(const part of structuredDelimitedParts(line)){
+        const m=part.match(/^([A-Za-z][A-Za-z .'-]{1,60}),\s*([A-Za-z][A-Za-z .]{1,30})$/);
+        if(!m)continue;
+        const state=structuredStateAbbrev(m[2]);
+        if(!state||v4CredentialList(m[2]).length&&m[2].length>2)continue;
+        found.set(m[1].toLowerCase()+"|"+state,{city:m[1].trim(),state});
+      }
+    }
+    if(found.size===1){
+      const loc=[...found.values()][0];
+      parsed.city=loc.city;parsed.state=loc.state;
+      parsed.countryOrRegion=parsed.countryOrRegion||"United States";
     }
   }
   return parsed;
@@ -2423,6 +2464,10 @@ function step1aCandidates(result,item,own){
 function step1aSelectedText(c){
   if(c.discoveryKind==="possible-image")throw new Error("The original signature image could not be read. Scan again or use a readable original email before creating this contact.");
   const visible=String(c.text||"");
+  if(c.discoveryKind==="image"){
+    const selected=c.sourceImages.map(im=>im.text??im.discoveryText??"").filter(t=>String(t).trim());
+    return selected.length?selected.join("\n"):visible;
+  }
   if(c.discoveryKind!=="hybrid")return visible;
   // Merge only the associated graphics. Place new OCR lines near their row
   // positions where the visible lines can be mapped unambiguously.
@@ -2441,7 +2486,7 @@ function step1aSelectedText(c){
     const ix=positions.findIndex(p=>p>=im.position);
     const slot=ix<0?lines.length:ix;
     if(!slots.has(slot))slots.set(slot,[]);
-    for(const line of String(im.discoveryText||"").split(/\r?\n/)){
+    for(const line of String(im.text??im.discoveryText??"").split(/\r?\n/)){
       const k=key(line);if(!k||seen.has(k))continue;seen.add(k);slots.get(slot).push(line.trim());
     }
   }
@@ -2456,9 +2501,18 @@ function step1aPrepareSelected(c){
     const refs=referredContactCandidates(sourceBlock,c.ownEmail);
     if(refs.length===1){const match=refs[0];return {...c,name:match.name,email:match.email,text:sourceBlock,parsed:{...match.parsed,signature:sourceBlock,personalNotes:compactSignatureNotes(sourceBlock)}};}
   }
-  const candidateName=personNameFromLine(c.name||"");
-  const firstNamePart=String(c.name||"").split(",")[0].trim();
-  const visibleIdentity=candidateName||inferPersonName(sourceBlock)||personNameFromLine(firstNamePart)||"";
+  const selectedLines=sourceBlock.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  // Credential-bearing visible identity outranks the preliminary label.
+  // Do not interpret a title by itself as a person's name.
+  const credentialName=selectedLines.map(credentialIdentity).find(Boolean)||"";
+  const candidateName=standaloneRole(c.name)? "":personNameFromLine(c.name||"");
+  // A preliminary label may have been derived from an inferior OCR pass.
+  // Use the selected transcription as the identity source for image-only
+  // signatures; never import the email sender's identity.
+  const imageName=c.discoveryKind==="image"
+    ? (inferPersonName(sourceBlock)||personNameFromLine(selectedLines[0]||""))
+    : "";
+  const visibleIdentity=credentialName||(c.discoveryKind==="image"?imageName:candidateName||inferPersonName(sourceBlock))||"";
   let email=cleanEmail(sourceBlock);
   // Sender metadata can supplement a selected text signature only if its
   // visible identity exactly agrees with the sender. Never use it as an image
@@ -2467,8 +2521,17 @@ function step1aPrepareSelected(c){
   if(!email&&!isImage&&visibleIdentity&&nameKey(visibleIdentity)===nameKey(c.sourceSender?.name))email=cleanEmail(c.sourceSender?.email);
   const parsed=v4ContactFromSignature(visibleIdentity,email,sourceBlock);
   parsed.signature=sourceBlock;parsed.personalNotes=compactSignatureNotes(sourceBlock);
-  parsed._debug={...(parsed._debug||{}),source:isImage?"Selected occurrence; preliminary OCR (Step 1B pending)":"Selected Step 1A text occurrence"};
-  if(isImage)parsed._preliminaryOcr=true;
+  parsed._debug={...(parsed._debug||{}),source:isImage?"Selected occurrence; Step 1B OCR":"Selected Step 1A text occurrence"};
+  if(isImage){
+    const images=c.sourceImages||[];
+    parsed._preliminaryOcr=!images.length||images.some(im=>im.status!=="detailed");
+    parsed._selectedOcr=true;
+    parsed._ocrIssues=[...new Set(images.flatMap(im=>im.issues||[]))];
+    if(!visibleIdentity){
+      parsed.givenName="";parsed.middleName="";parsed.surname="";
+      parsed._ocrIssues.push("Name could not be confidently identified from the selected signature; verify it manually.");
+    }
+  }
   return {...c,name:visibleIdentity||c.name,email:parsed.email||email,text:sourceBlock,parsed};
 }
 async function scan(){
@@ -2552,7 +2615,7 @@ function renderReviews(items){
       actionArea=`<div class="toolbar"><button class="btn primary" data-action="create" data-index="${idx}">Create Contact</button><button class="btn" data-action="skip" data-index="${idx}">Skip</button></div>`;
     }
 
-    el.innerHTML=`${badge}<div class="candidate-name" style="margin-top:6px">${html([p.givenName,p.middleName,p.surname].filter(Boolean).join(" ")||it.name)}</div><div class="muted">${html(p.email||it.email||"")}</div><div class="signature-sticky"><div class="sig-title">Original signature block from email — compacted in Notes</div><pre>${html(p.signature||"No signature block confidently found")}</pre></div>${p._preliminaryOcr?`<div class="unaccounted has-content"><b>Preliminary OCR — please verify all fields and Notes against the original image.</b><div class="muted">Detailed selected-signature OCR (Step 1B) is not yet implemented.</div></div>`:""}${unaccountedSignaturePanel(p)}${diagnosticPanel(p)}${editableFields(p,idx,null)}${actionArea}`;
+    el.innerHTML=`${badge}<div class="candidate-name" style="margin-top:6px">${html([p.givenName,p.middleName,p.surname].filter(Boolean).join(" ")||it.name)}</div><div class="muted">${html(p.email||it.email||"")}</div><div class="signature-sticky"><div class="sig-title">Original signature block from email — compacted in Notes</div><pre>${html(p.signature||"No signature block confidently found")}</pre></div>${p._selectedOcr?`<div class="unaccounted ${p._ocrIssues?.length||p._preliminaryOcr?"has-content":""}"><b>${p._preliminaryOcr?"Preliminary OCR retained — verify the original image.":"Selected signature OCR — verify the original image."}</b>${(p._ocrIssues||[]).map(v=>`<div class="muted">${html(v)}</div>`).join("")}${(it.sourceImages||[]).filter(im=>/^data:image\/(?:png|jpe?g|gif|bmp|webp);base64,[A-Za-z0-9+/=]+$/i.test(im.originalData||"")).map(im=>`<img alt="Original selected signature graphic" src="${html(im.originalData)}" style="max-width:100%;height:auto;display:block;margin:6px 0">`).join("")}</div>`:""}${unaccountedSignaturePanel(p)}${diagnosticPanel(p)}${editableFields(p,idx,null)}${actionArea}`;
     box.appendChild(el);
   });
   $("reviewSection").hidden=false;
@@ -2579,7 +2642,15 @@ async function compareSelected(){
     if(chosen.sourceItemId&&current?.itemId&&chosen.sourceItemId!==current.itemId)throw new Error("The open email changed. Scan again.");
     if(!clientId()){showAuthSetup();throw new Error("Complete the one-time Microsoft Contacts setup first.")}
     $("reviewSection").hidden=true;window.__reviewItems=[];
-    const prepared=step1aPrepareSelected(chosen);
+    let selectedOccurrence=chosen;
+    if(["image","hybrid"].includes(chosen.discoveryKind)){
+      if(!window.Step1AOutlook?.captureSelected)throw new Error("Selected signature OCR did not load. Reopen the add-in.");
+      const images=await window.Step1AOutlook.captureSelected(current,chosen.sourceImages,msg=>status(msg));
+      const now=Office.context.mailbox.item;
+      if(chosen.sourceItemId&&now?.itemId&&chosen.sourceItemId!==now.itemId)throw new Error("The open email changed. Scan again.");
+      selectedOccurrence={...chosen,sourceImages:images};
+    }
+    const prepared=step1aPrepareSelected(selectedOccurrence);
     status("Signing in to Microsoft and checking Outlook Contacts…");
     graphContacts=await loadContacts();
     const latest=Office.context.mailbox.item;

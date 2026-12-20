@@ -58,5 +58,92 @@ async function discoverItem(item,own,onProgress){
  const choices=A.combine(inv,observations,D,own).map(c=>({...c,context:c.kind==='image'||c.kind==='possible-image'?contextAt(inv.rows,c.start,item.from?.displayName||''):''}));
  return {choices,images:observations,rows:inv.rows,bodySource:html.trim()?'HTML':'plain text'};
 }
-root.Step1AOutlook={discoverItem};
+
+// Step 1B: process only the images of the selected physical occurrence.
+// The Step 1A scan and its candidate list are intentionally unchanged.
+async function detailImage(data){
+ return timeout(new Promise(resolve=>{const img=new Image();img.onerror=()=>resolve(data);img.onload=()=>{try{
+  const w=img.naturalWidth,h=img.naturalHeight;
+  if(!w||!h){resolve(data);return;}
+  const scale=Math.max(1,Math.min(4,2400/Math.max(w,h)));
+  const c=document.createElement('canvas');c.width=Math.round(w*scale);c.height=Math.round(h*scale);
+  const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';ctx.drawImage(img,0,0,c.width,c.height);
+  resolve(c.toDataURL('image/png'));
+ }catch(_){resolve(data)}};img.src=data}),12000,'Image decoding timed out').catch(()=>data);
+}
+function chooseDetail(reads,preliminary=''){
+ const D=root.Step1ADiscovery;
+ const clean=t=>String(t||'').replace(/\r\n?/g,'\n').trim();
+ const key=t=>clean(t).replace(/\s+/g,' ').toLowerCase();
+ const evidence=t=>D.evidence(t);
+ const emailSet=t=>new Set((t.match(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi)||[]).map(x=>x.toLowerCase()));
+ const contactScore=t=>{const e=evidence(t);return (e.email?100:0)+(e.phone?60:0)+(e.web?18:0)+(e.postal?12:0)};
+ const lines=t=>clean(t).split('\n').map(x=>x.trim()).filter(x=>/[\p{L}\p{N}]/u.test(x));
+ const candidates=reads.filter(x=>clean(x.text)).map(x=>({...x,text:clean(x.text)}));
+ if(!candidates.length)return {text:clean(preliminary),status:'fallback',issues:['Detailed OCR did not return readable text; preliminary transcription retained.']};
+ // Prefer a complete full-frame transcription; do not splice conflicting
+ // alternatives into the signature or silently discard contact evidence.
+ const baseline=clean(preliminary);
+ const score=x=>contactScore(x.text)+Math.min(lines(x.text).length,18)*2+Math.min(100,Number(x.confidence)||0)*0.35+(x.mode===6?4:0);
+ candidates.sort((a,b)=>score(b)-score(a));
+ const best=candidates[0],issues=[];
+ const prior=evidence(baseline),now=evidence(best.text);
+ if((prior.email&&!now.email)||(prior.phone&&!now.phone)){
+  return {text:baseline,status:'fallback',issues:['Detailed OCR lost contact information present in the preliminary transcription; review the original image.']};
+ }
+ const a=emailSet(best.text);
+ for(const other of [...candidates.slice(1),{text:baseline}]){
+  const b=emailSet(other.text);
+  if(a.size&&b.size&&[...a].some(x=>!b.has(x))&&[...b].some(x=>!a.has(x))){
+   issues.push('OCR readings disagree on the email address; verify it against the image.');break;
+  }
+ }
+ const digits=t=>(t.match(/(?:\+?\d[\d(). -]{7,}\d)/g)||[]).map(x=>x.replace(/\D/g,'')).filter(x=>x.length>=10&&x.length<=15);
+ const phones=digits(best.text);
+ for(const other of [...candidates.slice(1),{text:baseline}]){
+  const p=digits(other.text);
+  if(p.length&&phones.length&&p.some(x=>!phones.includes(x))&&phones.some(x=>!p.includes(x))){
+   issues.push('OCR readings disagree on a phone number; verify it against the image.');break;
+  }
+ }
+ if(Number(best.confidence)<80)issues.push('Some characters may be uncertain; review the original image.');
+ const fullLines=new Set(lines(best.text).map(key));
+ const alternatives=[...new Set(candidates.flatMap(x=>lines(x.text)).filter(t=>!fullLines.has(key(t))))];
+ if(alternatives.length)issues.push('Alternate OCR reading(s) differ from the selected transcription; review the original image.');
+ return {text:best.text,status:'detailed',issues,alternatives,confidence:Number(best.confidence)||0};
+}
+async function captureSelected(item,images,onProgress=()=>{}){
+ if(!images.length)return [];
+ const A=root.Step1AImageInventory;
+ const attachments=Array.from(item.attachments||[]);
+ let worker=null,unusable=false;
+ const results=[];
+ try{
+  for(let i=0;i<images.length;i++){
+   const im=images[i];let data='';
+   onProgress('Reading selected signature image '+(i+1)+' of '+images.length+'…');
+   try{
+    const att=A.matchAttachment(im,attachments);
+    if(!att&&!/^data:image\/(?:png|jpe?g|gif|webp|bmp);base64,/i.test(im.src||''))throw new Error('Original inline image unavailable.');
+    data=await imageData(item,att,im);
+    if(unusable)throw new Error('OCR engine unavailable.');
+    if(!worker){const T=await loadOCR();worker=await timeout(T.createWorker('eng'),45000,'Detailed OCR initialization timed out.');}
+    const scaled=await detailImage(data),reads=[];
+    for(const mode of [6,11]){
+     try{
+      await timeout(worker.setParameters({tessedit_pageseg_mode:String(mode)}),10000,'OCR setup timed out.');
+      const res=await timeout(worker.recognize(scaled),35000,'Detailed OCR timed out.');
+      reads.push({mode,text:res?.data?.text||'',confidence:res?.data?.confidence});
+     }catch(_){unusable=true;break;}
+    }
+    results.push({...im,...chooseDetail(reads,im.discoveryText),originalData:data});
+   }catch(_){
+    results.push({...im,text:String(im.discoveryText||''),status:'fallback',issues:['Original image could not be processed in detail; preliminary transcription retained.'],originalData:data});
+   }
+  }
+ }finally{if(worker)try{await timeout(worker.terminate(),10000,'OCR shutdown timed out.')}catch(_){}}
+ return results;
+}
+
+root.Step1AOutlook={discoverItem,captureSelected};
 })(window);
