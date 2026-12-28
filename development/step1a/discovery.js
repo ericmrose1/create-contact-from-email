@@ -26,6 +26,9 @@
   }
   function prose(s){
     if(boundary(s)||closing(s))return true;
+    // A short conversational thank-you ending in punctuation is still
+    // correspondence, even if it has too few words for the prose heuristic.
+    if(/^(?:thanks|thank you)\s+(?:for|again|so much|very much)\b.*[.!?]$/i.test(s)&&!count(evidence(s)))return true;
     const t=s.replace(/https?:\/\/\S+/gi,'');
     const words=t.trim().split(/\s+/).length;
     const e=evidence(s), contact=e.email||e.phone||e.web;
