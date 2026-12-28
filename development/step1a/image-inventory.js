@@ -5,12 +5,23 @@ const clean=s=>String(s||'').trim();
 const cidKey=s=>{let v=clean(s).replace(/^cid:/i,'').replace(/^<|>$/g,'');try{v=decodeURIComponent(v)}catch(_){}return v.toLowerCase()};
 const blockTags=new Set(['P','DIV','LI','TR','TABLE','BLOCKQUOTE','SECTION','ARTICLE','ADDRESS','HR','H1','H2','H3','H4','H5','H6']);
 const ignoreTags=new Set(['SCRIPT','STYLE','NOSCRIPT','HEAD','META','LINK','TITLE','XML']);
+// Explicit client-generated signature markers are boundary evidence, not
+// requirements for discovery. Never deduplicate a repeated HTML id.
+function signatureMarker(node){
+ const hint=clean(node.getAttribute('data-signature-name'));
+ const id=clean(node.getAttribute('id'));
+ const classes=clean(node.getAttribute('class')).split(/\s+/);
+ if(hint||/^(?:x_)*signature$/i.test(id)||/^(?:x_)*ms-outlook-mobile-signature$/i.test(id)||
+    classes.some(c=>/^(?:gmail_signature|AppleMailSignature|moz-signature)$/i.test(c)))
+  return {hint,marker:hint?'data-signature-name':id||classes.find(c=>/^(?:gmail_signature|AppleMailSignature|moz-signature)$/i.test(c))};
+ return null;
+}
 function inventory(html,Parser=root.DOMParser){
  const template=root.document?.createElement('template');
  let source;
  if(template){template.innerHTML=String(html||'');source=template.content;}
  else source=new Parser().parseFromString(String(html||''),'text/html').body;
- const rows=[''],images=[],occupied=new Set();let row=0;
+ const rows=[''],images=[],links=[],containers=[],occupied=new Set();let row=0,containerIndex=0;
  const next=()=>{if(clean(rows[row])||occupied.has(row)){rows.push('');row++}};
  const add=s=>{rows[row]+=String(s||'').replace(/[\r\n\t]+/g,' ')};
  function walk(node){
@@ -24,13 +35,25 @@ function inventory(html,Parser=root.DOMParser){
    const img={id:'img-'+images.length,position:row,src,alt:clean(node.getAttribute('alt')),href:clean(anchor?.getAttribute('href')),width:parseInt(node.getAttribute('width')||node.style?.width||'0',10)||0,height:parseInt(node.getAttribute('height')||node.style?.height||'0',10)||0};
    images.push(img);occupied.add(row);return;
   }
-  const block=blockTags.has(tag);if(block)next();
+  const marker=signatureMarker(node);
+  const block=blockTags.has(tag);
+  if(block||marker)next();
+  const start=row,firstImage=images.length,firstLink=links.length;
+  const containerId=marker?'sig-'+containerIndex++:'';
+  const childContainerStart=containers.length;
+  if(tag==='A')links.push({position:row,href:clean(node.getAttribute('href')),text:clean(node.textContent)});
   for(const child of node.childNodes)walk(child);
   if(tag==='TD'||tag==='TH')add(' ');
-  if(block)next();
+  if(marker){
+   let end=row;
+   while(end>start&&!clean(rows[end])&&!occupied.has(end))end--;
+   containers.push({...marker,id:containerId,start,end,imageIds:images.slice(firstImage).map(im=>im.id),
+    links:links.slice(firstLink),children:containers.slice(childContainerStart).map(c=>c.id)});
+  }
+  if(block||marker)next();
  }
  for(const child of source.childNodes)walk(child);
- return {body:rows.join('\n'),rows,images};
+ return {body:rows.join('\n'),rows,images,links,containers};
 }
 function matchAttachment(im,attachments){
  if(!/^cid:/i.test(im.src))return null;
@@ -93,5 +116,5 @@ function combine(inv,observations,core,own={}){
  }
  return choices.sort((a,b)=>a.start-b.start||a.id.localeCompare(b.id));
 }
-const api={inventory,matchAttachment,observe,combine};if(typeof module==='object'&&module.exports)module.exports=api;else root.Step1AImageInventory=api;
+const api={inventory,matchAttachment,observe,combine,signatureMarker};if(typeof module==='object'&&module.exports)module.exports=api;else root.Step1AImageInventory=api;
 })(typeof window!=='undefined'?window:globalThis);
