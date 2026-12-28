@@ -1217,6 +1217,23 @@ function v4ResidualTitleCompany(parsed,signatureText,resolvedName,credentials){
     }).sort((a,b)=>b.score-a.score||a.i-b.i);
     if(titles.length)parsed.jobTitle=titles[0].text;
   }
+  // If the already identified first role immediately follows the name,
+  // retain contiguous additional explicit role rows before a legal employer.
+  // Do not consume intervening qualifications, company names or contact lines.
+  const identityKey=signatureNameKey(resolvedName);
+  const personIndex=lines.findIndex(v=>signatureNameKey(credentialIdentity(v)||v)===identityKey);
+  const titleIndex=lines.findIndex(v=>v.toLowerCase()===String(parsed.jobTitle||"").toLowerCase());
+  const employerIndex=lines.findIndex(v=>v.toLowerCase()===String(parsed.companyName||"").toLowerCase());
+  if(identityKey&&personIndex>=0&&titleIndex===personIndex+1&&employerIndex>titleIndex+1&&structuredLegalCompanyEvidence(parsed.companyName)){
+    const roles=[parsed.jobTitle];
+    for(let i=titleIndex+1;i<employerIndex;i++){
+      const v=lines[i],low=v.toLowerCase();
+      const explicitRole=executiveRole(v)||TITLE_WORDS.some(t=>low===t||low.startsWith(t+" "));
+      if(!explicitRole||structuredLegalCompanyEvidence(v)||machine({text:v,line:v,i})||!structuredPlausibleTitleText(v))break;
+      if(!roles.some(x=>x.toLowerCase()===low))roles.push(v);
+    }
+    parsed.jobTitle=roles.join(" | ");
+  }
   return parsed;
 }
 
