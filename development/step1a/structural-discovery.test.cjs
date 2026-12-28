@@ -81,6 +81,20 @@ async function run(){
  distinct=A.distinctChoices({links:[]},copies,[]);
  check('Final exclusion retains first original and does not mutate discovery results',distinct.length===1&&distinct[0].id==='a'&&distinct[0].duplicateCount===3&&JSON.stringify(copies)===frozen);
 
+ // Exercise the actual Outlook adapter (mocked Office callback), not only
+ // the standalone filter: all physical discoveries exist before exclusion.
+ const adapter=require('node:fs').readFileSync(require('node:path').resolve(__dirname,'preview.js'),'utf8');
+ const chain=simple+'\nFrom: Other Person\n'+simple+'\nFrom: Earlier\n'+simple.replace('0100','0101');
+ const htmlInv=A.plainInventory(chain);htmlInv.format='html';
+ const stages=[];
+ const wrapped={...A,inventory:()=>htmlInv,combine(...args){stages.push('discover');return A.combine(...args)},reconcileRepresentations(...args){stages.push('reconcile');return A.reconcileRepresentations(...args)},distinctChoices(...args){stages.push('exact-filter');return A.distinctChoices(...args)}};
+ const win={Step1ADiscovery:D,Step1AImageInventory:wrapped};
+ const Office={CoercionType:{Html:'html',Text:'text'},AsyncResultStatus:{Succeeded:'ok'}};
+ new Function('window','Office','document','setTimeout','clearTimeout',adapter)(win,Office,{},()=>0,()=>{});
+ const item={body:{getAsync(type,cb){cb({status:'ok',value:type==='html'?'<body>fixture</body>':chain})}},attachments:[],from:{displayName:'Other Person'}};
+ const result=await win.Step1AOutlook.discoverItem(item,{},()=>{});
+ check('Outlook adapter performs final exact exclusion only after discovery and reconciliation',stages.join(',')==='discover,reconcile,exact-filter'&&result.occurrences.length===3&&result.choices.length===2&&result.choices[0].duplicateCount===2);
+
  return checks;
 }
 module.exports=run;
