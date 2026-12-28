@@ -104,7 +104,7 @@ async function observe(inv,attachments,recognize){
   if(!att&&!inlineData){out.push({...item,status:'unavailable'});continue}
   const key=att?(att.id||att.contentId||att.cid||att.name||att.fn):im.src;
   if(!cache.has(key)){
-   try{const result=await recognize(att||null,im);cache.set(key,{discoveryText:clean(result?.text??result),status:'examined'});}
+   try{const result=await recognize(att||null,im);cache.set(key,{discoveryText:clean(result?.text??result),status:'examined',imageFingerprint:result?.imageFingerprint||''});}
    catch(_){cache.set(key,{discoveryText:'',status:'unread'});}
   }
   out.push({...item,...cache.get(key)});
@@ -289,5 +289,55 @@ function reconcileRepresentations(inv,htmlChoices,plainBody,core,own={}){
  return choices.sort((a,b)=>a.order-b.order||a.id.localeCompare(b.id));
 }
 
-const api={inventory,plainInventory,addUnplacedInline,matchAttachment,observe,combine,signatureMarker,reconcileRepresentations,alignRows};if(typeof module==='object'&&module.exports)module.exports=api;else root.Step1AImageInventory=api;
+
+// Step 1A final selection-list filter. Compare full content, never name/email
+// alone. Keep each physical discovery internally and select the first
+// occurrence in the already established source order as representative.
+function distinctChoices(inv,choices,observations,attachments=[]){
+ const byId=new Map(observations.map(im=>[im.id,im]));
+ const normText=v=>String(v||'').replace(/\r\n?/g,'\n').split('\n').map(x=>x.replace(/\u00a0/g,' ').replace(/[ \t]+/g,' ').trim()).filter(Boolean).join('\n');
+ const linkKey=l=>[normText(l.text),clean(l.href)];
+ const keyFor=c=>{
+  if(c.alignmentUncertain||c.kind==='possible-image')return null;
+  const ids=c.imageIds||[];
+  const images=ids.map(id=>byId.get(id));
+  if(images.some(im=>!im||im.unplaced||im.status!=='examined'))return null;
+  // An unassociated image inside a text/hybrid span makes equality uncertain.
+  if(!c.sourceRows&&observations.some(im=>im.status!=='tiny'&&!im.unplaced&&im.position>=c.start&&im.position<=c.end&&!ids.includes(im.id)))return null;
+  const fingerprints=[];
+  for(const im of images){
+   const att=matchAttachment(im,attachments);
+   const asset=im.imageFingerprint?['bytes',im.imageFingerprint]:
+    att?.id?['attachment',String(att.id)]:
+    /^data:image\/(?:png|jpe?g|gif|webp|bmp);base64,/i.test(im.src||'')?['data',im.src]:null;
+   if(!asset)return null;
+   fingerprints.push([asset,clean(im.href),normText(im.alt)]);
+  }
+  const links=c.links||(!c.sourceRows?(inv.links||[]).filter(l=>l.position>=c.start&&l.position<=c.end):[]);
+  // For an image-only signature compare original graphic identity rather
+  // than imperfect OCR transcriptions. Keep text and hybrid variants distinct.
+  const content=c.kind==='image'?'':normText(c.preview);
+  if(c.kind==='image'&&!fingerprints.length||c.kind!=='image'&&!content)return null;
+  // Plain-only text has no reliable hidden hyperlink inventory. Do not
+  // equate it to an HTML occurrence with unavailable link evidence.
+  const source=c.sourceRows?'plain':inv.containers||inv.links?'inventory':'plain';
+  return JSON.stringify([c.kind,content,fingerprints,links.map(linkKey),source]);
+ };
+ const groups=new Map(),out=[];
+ for(const c of choices){
+  const key=keyFor(c);
+  if(key!==null&&groups.has(key)){
+   const representative=groups.get(key);
+   representative.duplicateCount++;
+   representative.duplicateOccurrenceIds.push(c.id);
+   continue;
+  }
+  const item={...c,duplicateCount:1,duplicateOccurrenceIds:[c.id]};
+  out.push(item);
+  if(key!==null)groups.set(key,item);
+ }
+ return out;
+}
+
+const api={inventory,plainInventory,addUnplacedInline,matchAttachment,observe,combine,signatureMarker,reconcileRepresentations,alignRows,distinctChoices};if(typeof module==='object'&&module.exports)module.exports=api;else root.Step1AImageInventory=api;
 })(typeof window!=='undefined'?window:globalThis);
