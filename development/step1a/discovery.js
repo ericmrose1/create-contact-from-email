@@ -68,6 +68,15 @@
       if(!block.length)return;
       const first=block.findIndex(r=>count(evidence(r.text))>0);
       if(first<0)return;
+      // Conversational prose at the opening of a run may be short and
+      // unpunctuated. A blank separation plus personal-pronoun prose before
+      // an independently contact-bearing block is boundary evidence.
+      while(block.length>=3&&block[1].i-block[0].i>1){
+        const v=block[0].text;
+        if(count(evidence(v))||compactCaption(v)||v.split(/\s+/).length<5||
+           !/\b(?:I|we|you|me|us|my|our|your|they|them)\b/i.test(v))break;
+        block=block.slice(1);
+      }
       // A separated one-word valediction followed by a full printed name
       // is correspondence, not the first line of the contact card.
       // Keep wrapped given/surname rows and unrelated text intact.
