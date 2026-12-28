@@ -174,9 +174,13 @@ function signatureNameFromLine(line){
 }
 // Use the existing role vocabulary only to prevent a recognized complete
 // role from being split into a fictitious person's name.
+// Executive initialisms are job roles, not credentials.
+function executiveRole(line){
+  return /^(?:CEO|CFO|COO|CTO|CIO|CMO|CHRO|CISO|EVP|SVP|VP)$/i.test(String(line||"").trim());
+}
 function standaloneRole(line){
   const v=String(line||"").trim().toLowerCase().replace(/\s+/g," ");
-  return TITLE_WORDS.some(t=>t===v);
+  return executiveRole(v)||TITLE_WORDS.some(t=>t===v);
 }
 function splitNameTitleLine(line){
   const raw=String(line||"").replace(/\s+/g," ").trim();
@@ -317,6 +321,7 @@ function title(sig,authoritativeName=""){
   for(let i=0;i<lines.length;i++){
     const line=lines[i];
     if(isClosingPhrase(line)||line.length>160)continue;
+    if(executiveRole(line))return line;
 
     const stripped=stripKnownNamePrefix(line);
     if(stripped!==cleanPart(line) && (hasTitleWord(stripped)||stripped.endsWith("&"))){
@@ -770,7 +775,7 @@ function structuredDelimitedParts(line){
 
 function structuredPlausibleTitleText(v){
   const x=String(v||"").trim();
-  if(!x||x.length>90||isClosingPhrase(x)||cleanEmail(x)||structuredWebsiteLike(x))return false;
+  if(!x||x.length>90||isClosingPhrase(x)||cleanEmail(x)||structuredWebsiteLike(x)||/^@[\w.]+$/.test(x))return false;
   if(structuredPhoneObservations(x).length||structuredLocationOnlyLine(x))return false;
   if(/\d{5}(?:-\d{4})?/.test(x))return false;
   if(/\b(?:street|st\.?|road|rd\.?|avenue|ave\.?|boulevard|blvd\.?|drive|dr\.?|lane|ln\.?|way|court|ct\.?|broadway|suite|ste\.?|p\.?o\.?\s*box)\b/i.test(x)&&/\d/.test(x))return false;
@@ -846,7 +851,7 @@ function v4LooksCredentialPart(value){
   const raw=String(value||"").trim().replace(/^[|•·—–,\s]+|[|•·—–,\s]+$/g,"");
   if(!raw||raw.length>32)return false;
   const up=raw.toUpperCase();
-  if(V4_CREDENTIAL_EXCLUSIONS.has(up))return false;
+  if(V4_CREDENTIAL_EXCLUSIONS.has(up)||executiveRole(raw))return false;
   if(/^(?:AIA|FAIA|RA|R\.A\.|PE|P\.E\.|SE|S\.E\.|NCARB|PMP|CPA|CCM|DBIA|CSI|CDT|RCDD|CEM|CPHC|CPHT|JD|J\.D\.|MBA|M\.ARCH\.?|B\.ARCH\.?|PHD|PH\.D\.|ESQ\.?|LEED(?:\s+(?:AP(?:\s+(?:BD\+C|ID\+C|O\+M|ND|HOMES))?|GA))?|WELL\s+AP)$/i.test(raw))
     return true;
   if(structuredCompanyEvidence(raw))return false;
@@ -911,7 +916,7 @@ function v4RecognizedNonFieldLine(line){
   if(/^[,;:|•·\s]+$/.test(v)||/^[-_=|•·\s]+$/.test(v)||/^=+\s*[A-Z]?\s*=+$/.test(v))return"decorative";
   if(/^(?:T|P|O|M|C|D|F|E|W)\s*:$/i.test(v))return"contact label";
   if(/^\[?external\]?$/i.test(v))return"system banner";
-  if(/^(?:ig|instagram|facebook|linkedin|twitter|x|houzz|vimeo)\b/i.test(v))return"social media";
+  if(/^@[\w.]+$/.test(v)||/^(?:ig|instagram|facebook|linkedin|twitter|x|houzz|vimeo)\b/i.test(v))return"social media";
   if(/\b(?:instagram|facebook|linkedin|vimeo|houzz)\b/i.test(v)&&/[|•▪]/.test(v))return"social media";
   if(/^licensed in\b/i.test(v))return"licensure note";
   if(/^(?:apply for|click here|follow us|connect with|learn more|visit us|schedule|book now)\b/i.test(v))return"marketing/action";
@@ -1179,6 +1184,33 @@ function v4ResidualTitleCompany(parsed,signatureText,resolvedName,credentials){
 }
 
 
+// State suggestions from the FinCEN ZIP-prefix validation table:
+// https://www.fincen.gov/system/files/shared/us_state_territory_zip_codes.pdf
+// Not a full address validation. Omit overlapping and military prefixes.
+function stateSuggestionFromZip(zip){
+  if(!/^\d{5}(?:-\d{4})?$/.test(zip))return "";
+  const n=Number(zip.slice(0,3));
+  if(n===39||n===63||n===201||n===340||n===755||n===967||
+     n>=90&&n<=99||n>=962&&n<=966)return "";
+  const ranges=[
+    ["AL",350,369],["AK",995,999],["AZ",850,865],["AR",716,729],
+    ["CA",900,961],["CO",800,816],["CT",60,69],["DE",197,199],
+    ["DC",200,205],["FL",320,349],["GA",300,319],["GA",398,399],
+    ["HI",968,968],["ID",832,838],["IL",600,629],["IN",460,479],
+    ["IA",500,528],["KS",660,679],["KY",400,427],["LA",700,714],
+    ["ME",40,49],["MD",206,219],["MA",10,27],["MA",55,55],
+    ["MI",480,499],["MN",550,567],["MS",386,397],["MO",630,658],
+    ["MT",590,599],["NE",680,693],["NV",889,898],["NH",30,38],
+    ["NJ",70,89],["NM",870,884],["NY",5,5],["NY",100,149],
+    ["NC",269,289],["ND",580,588],["OH",430,459],["OK",730,749],
+    ["OR",970,979],["PA",150,196],["RI",28,29],["SC",290,299],
+    ["SD",570,577],["TN",370,385],["TX",750,799],["TX",885,885],
+    ["UT",840,847],["VT",50,59],["VA",220,246],["WA",980,994],
+    ["WI",530,549],["WV",247,268],["WY",820,831]
+  ];
+  const matches=[...new Set(ranges.filter(([,a,b])=>n>=a&&n<=b).map(([state])=>state))];
+  return matches.length===1?matches[0]:"";
+}
 function v4FillPartialAddress(parsed,signatureText){
   if(parsed.street&&parsed.city&&parsed.state)return parsed;
   const lines=norm(signatureText).split("\n")
@@ -1273,6 +1305,33 @@ function v4FillPartialAddress(parsed,signatureText){
         parsed.city=parsed.city||m[2].trim();
         parsed.state=parsed.state||st;
         parsed.countryOrRegion=parsed.countryOrRegion||"United States";
+        return parsed;
+      }
+    }
+  }
+  // Street + city + ZIP without a state. Do not overwrite a complete
+  // or conflicting address or choose among several locations.
+  if(!parsed.state&&(!parsed.countryOrRegion||parsed.countryOrRegion==="United States")){
+    const found=new Map();
+    for(const line of lines){
+      if(cleanEmail(line)||structuredWebsiteLike(line)||structuredPhoneObservations(line).length)continue;
+      const m=line.match(/^(\d+[A-Za-z]?\s+.+?\b(?:street|st\.?|road|rd\.?|avenue|ave\.?|boulevard|blvd\.?|drive|dr\.?|lane|ln\.?|way|court|ct\.?|place|pl\.?|loop|terrace|ter\.?|highway|hwy\.?|parkway|pkwy\.?|trail|trl\.?|circle|cir\.?))\s*,?\s+([A-Za-z][A-Za-z .'-]{1,60}?)\s*,?\s+(\d{5}(?:-\d{4})?)$/i);
+      if(!m||structuredStateAbbrev(m[2]))continue;
+      const loc={street:m[1].trim(),city:m[2].trim(),postalCode:m[3]};
+      found.set([loc.street,loc.city,loc.postalCode].join("|").toLowerCase(),loc);
+    }
+    if(found.size===1){
+      const loc=[...found.values()][0];
+      const compatible=["street","city","postalCode"].every(k=>!parsed[k]||String(parsed[k]).toLowerCase()===loc[k].toLowerCase());
+      if(compatible){
+        Object.assign(parsed,loc);
+        const usContext=lines.some(l=>/^United States(?: of America)?$/i.test(l))||
+          structuredPhoneObservations(signatureText).some(p=>/^\d{10}(?:x\d+)?$/.test(p.value));
+        const state=usContext?stateSuggestionFromZip(loc.postalCode):"";
+        if(state){
+          parsed.state=state;parsed.countryOrRegion="United States";
+          parsed._inferredAddress="State "+state+" and United States suggested from ZIP "+loc.postalCode+" and US-style contact details; verify before saving.";
+        }
         return parsed;
       }
     }
@@ -2493,6 +2552,27 @@ function step1aSelectedText(c){
   const out=[];for(let i=0;i<=lines.length;i++){out.push(...(slots.get(i)||[]));if(i<lines.length)out.push(lines[i]);}
   return out.join("\n");
 }
+// The printed name is authoritative. A different sender first name is
+// corroborated by the nearby valediction, surname and explicit business domain.
+function selectedSenderEmail(c,visibleIdentity,sourceBlock){
+  const email=cleanEmail(c.sourceSender?.email);
+  const nameKey=v=>cleanName(v||"").toLowerCase().replace(/[^a-z0-9]/g,"");
+  if(!email||!visibleIdentity)return "";
+  const rows=c.sourceRows||[],start=c.discovery?.start;
+  // Do not borrow the current sender's email for a quoted signature.
+  if(Number.isInteger(start)&&rows.slice(0,start).some(x=>/^(?:From:\s|Sent:\s|On .{1,300}wrote:|[-_ ]{3,}(?:original|forwarded) message)/i.test(String(x||"").trim())))return "";
+  if(nameKey(visibleIdentity)===nameKey(c.sourceSender?.name))return email;
+  const a=nameParts(visibleIdentity),b=nameParts(c.sourceSender?.name||"");
+  if(!a.surname||!b.surname||nameKey(a.surname)!==nameKey(b.surname)||!a.givenName||!b.givenName)return "";
+  if(!Number.isInteger(start)||start<1)return "";
+  const prior=rows.slice(0,start).map(x=>String(x||"").trim()).filter(Boolean).slice(-4);
+  if(nameKey(prior.at(-1))!==nameKey(b.givenName)||!prior.slice(0,-1).some(x=>/^(?:thanks|thank you|regards|kind regards|best regards|best|sincerely|cheers)[!,. ]*$/i.test(x)))return "";
+  // website() already validates and normalizes the explicit URL; do not
+  // use the sender email as its fallback. No browser API or network call.
+  const host=website(sourceBlock,"").match(/^https?:\/\/(?:www\.)?([^/:?#]+)/i)?.[1]?.toLowerCase()||"";
+  if(!host||host!==email.split("@")[1])return "";
+  return email;
+}
 function step1aPrepareSelected(c){
   const sourceBlock=step1aSelectedText(c);
   if(!sourceBlock.trim())throw new Error("No readable signature text is available for this occurrence.");
@@ -2514,12 +2594,12 @@ function step1aPrepareSelected(c){
     : "";
   const visibleIdentity=credentialName||(c.discoveryKind==="image"?imageName:candidateName||inferPersonName(sourceBlock))||"";
   let email=cleanEmail(sourceBlock);
-  // Sender metadata can supplement a selected text signature only if its
-  // visible identity exactly agrees with the sender. Never use it as an image
-  // signature's identity, nor as a criterion for discovery.
-  const nameKey=v=>cleanName(v||"").toLowerCase().replace(/[^a-z0-9]/g,"");
-  if(!email&&!isImage&&visibleIdentity&&nameKey(visibleIdentity)===nameKey(c.sourceSender?.name))email=cleanEmail(c.sourceSender?.email);
+  // Sender metadata may supplement a selected text signature only with
+  // corroborating identity evidence. It is not a discovery criterion.
+  let emailFromSender=false;
+  if(!email&&!isImage){email=selectedSenderEmail(c,visibleIdentity,sourceBlock);emailFromSender=!!email;}
   const parsed=v4ContactFromSignature(visibleIdentity,email,sourceBlock);
+  if(emailFromSender)parsed._emailSource="Email supplied from matching sender metadata, not printed in the signature; verify before saving.";
   parsed.signature=sourceBlock;parsed.personalNotes=compactSignatureNotes(sourceBlock);
   parsed._debug={...(parsed._debug||{}),source:isImage?"Selected occurrence; Step 1B OCR":"Selected Step 1A text occurrence"};
   if(isImage){
@@ -2617,7 +2697,7 @@ function renderReviews(items){
       actionArea=`<div class="toolbar"><button class="btn primary" data-action="create" data-index="${idx}">Create Contact</button><button class="btn" data-action="skip" data-index="${idx}">Skip</button></div>`;
     }
 
-    el.innerHTML=`${badge}<div class="candidate-name" style="margin-top:6px">${html([p.givenName,p.middleName,p.surname].filter(Boolean).join(" ")||it.name)}</div><div class="muted">${html(p.email||it.email||"")}</div><div class="signature-sticky"><div class="sig-title">Original signature block from email — compacted in Notes</div><pre>${html(p.signature||"No signature block confidently found")}</pre></div>${p._selectedOcr?`<div class="unaccounted ${p._ocrIssues?.length||p._preliminaryOcr?"has-content":""}"><b>${p._preliminaryOcr?"Preliminary OCR retained — verify the original image.":"Selected signature OCR — verify the original image."}</b>${(p._ocrIssues||[]).map(v=>`<div class="muted">${html(v)}</div>`).join("")}${(it.sourceImages||[]).filter(im=>/^data:image\/(?:png|jpe?g|gif|bmp|webp);base64,[A-Za-z0-9+/=]+$/i.test(im.originalData||"")).map(im=>`<img alt="Original selected signature graphic" src="${html(im.originalData)}" style="max-width:100%;height:auto;display:block;margin:6px 0">`).join("")}</div>`:""}${unaccountedSignaturePanel(p)}${diagnosticPanel(p)}${editableFields(p,idx,null)}${actionArea}`;
+    el.innerHTML=`${badge}<div class="candidate-name" style="margin-top:6px">${html([p.givenName,p.middleName,p.surname].filter(Boolean).join(" ")||it.name)}</div><div class="muted">${html(p.email||it.email||"")}</div><div class="signature-sticky"><div class="sig-title">Original signature block from email — compacted in Notes</div><pre>${html(p.signature||"No signature block confidently found")}</pre></div>${p._selectedOcr?`<div class="unaccounted ${p._ocrIssues?.length||p._preliminaryOcr?"has-content":""}"><b>${p._preliminaryOcr?"Preliminary OCR retained — verify the original image.":"Selected signature OCR — verify the original image."}</b>${(p._ocrIssues||[]).map(v=>`<div class="muted">${html(v)}</div>`).join("")}${(it.sourceImages||[]).filter(im=>/^data:image\/(?:png|jpe?g|gif|bmp|webp);base64,[A-Za-z0-9+/=]+$/i.test(im.originalData||"")).map(im=>`<img alt="Original selected signature graphic" src="${html(im.originalData)}" style="max-width:100%;height:auto;display:block;margin:6px 0">`).join("")}</div>`:""}${[p._emailSource,p._inferredAddress].filter(Boolean).map(v=>`<div class="muted">${html(v)}</div>`).join("")}${unaccountedSignaturePanel(p)}${diagnosticPanel(p)}${editableFields(p,idx,null)}${actionArea}`;
     box.appendChild(el);
   });
   $("reviewSection").hidden=false;

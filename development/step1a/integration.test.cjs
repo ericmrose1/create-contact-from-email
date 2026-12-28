@@ -48,7 +48,7 @@ async function run(){
  check('Changed message prevents stale signature processing',contactReads===2&&get('status').textContent.includes('open email changed'));
  const exported={};new Function('window',preview)(exported);
  check('Discovery module does not mount preview UI',typeof exported.Step1AOutlook?.discoverItem==='function'&&!preview.includes('step1a-launch')&&!preview.includes('Office.onReady'));
- check('Pane version is cache-busted',index.includes('Application v4.1.2')&&index.includes('app.js?v=412-20261228'));
+ check('Pane version is cache-busted',index.includes('Application v4.1.3')&&index.includes('app.js?v=413-20261228'));
  check('No separate test button or normal contact-write implementation change in this harness',!index.includes('Test Step 1A')&&!preview.includes('Test Step 1A'));
  return tests;
 }
