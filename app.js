@@ -176,7 +176,7 @@ function signatureNameFromLine(line){
 // role from being split into a fictitious person's name.
 // Executive initialisms are job roles, not credentials.
 function executiveRole(line){
-  return /^(?:CEO|CFO|COO|CTO|CIO|CMO|CHRO|CRO|CPO|CSO|CCO|CISO|EVP|SVP|VP)$/i.test(String(line||"").trim());
+  return /^(?:CEO|CFO|COO|CTO|CIO|CMO|CHRO|CISO|EVP|SVP|VP)$/i.test(String(line||"").trim());
 }
 function standaloneRole(line){
   const v=String(line||"").trim().toLowerCase().replace(/\s+/g," ");
@@ -2594,9 +2594,8 @@ function step1aPrepareSelected(c){
     : "";
   const visibleIdentity=credentialName||(c.discoveryKind==="image"?imageName:candidateName||inferPersonName(sourceBlock))||"";
   let email=cleanEmail(sourceBlock);
-  // Sender metadata can supplement a selected text signature only if its
-  // visible identity exactly agrees with the sender. Never use it as an image
-  // signature's identity, nor as a criterion for discovery.
+  // Sender metadata may supplement a selected text signature only with
+  // corroborating identity evidence. It is not a discovery criterion.
   let emailFromSender=false;
   if(!email&&!isImage){email=selectedSenderEmail(c,visibleIdentity,sourceBlock);emailFromSender=!!email;}
   const parsed=v4ContactFromSignature(visibleIdentity,email,sourceBlock);
