@@ -56,6 +56,10 @@ function inventory(html,Parser=root.DOMParser){
  return {body:rows.join('\n'),rows,images,links,containers};
 }
 function matchAttachment(im,attachments){
+ if(im.attachmentId){
+  const matches=attachments.filter(a=>a.isInline===true&&String(a.id)===String(im.attachmentId));
+  return matches.length===1?matches[0]:null;
+ }
  if(!/^cid:/i.test(im.src))return null;
  const cid=cidKey(im.src),inline=attachments.filter(a=>a.isInline!==false);
  const exact=inline.filter(a=>cidKey(a.contentId||a.cid)===cid);
@@ -63,6 +67,32 @@ function matchAttachment(im,attachments){
  if(exact.length>1)return null;
  const named=inline.filter(a=>clean(a.name||a.fn).toLowerCase()===cid.split('@')[0]);
  return named.length===1?named[0]:null;
+}
+// A plain representation may still carry explicit CID placeholders. Keep
+// original row positions, and do not infer an attachment's position from its
+// order in Outlook's attachment collection.
+function plainInventory(body){
+ const rows=String(body||'').replace(/\r\n?/g,'\n').split('\n'),images=[];
+ for(let position=0;position<rows.length;position++){
+  for(const m of rows[position].matchAll(/\[cid:([^\]\s]+)\]/gi)){
+   images.push({id:'plain-img-'+images.length,position,src:'cid:'+m[1],width:0,height:0});
+  }
+ }
+ return {rows,body:rows.join('\n'),images,links:[],containers:[]};
+}
+// Independently inspect inline attachments that were not referenced in the
+// available body markup. Their position/occurrence count cannot be inferred.
+function addUnplacedInline(inv,attachments){
+ const images=[...inv.images];
+ const referenced=new Set(images.map(im=>matchAttachment(im,attachments)?.id).filter(Boolean).map(String));
+ for(const att of attachments){
+  if(att.isInline!==true||!att.id||referenced.has(String(att.id)))continue;
+  if(!/^image\//i.test(att.contentType||'')&&!/\.(?:png|jpe?g|gif|bmp|webp)$/i.test(att.name||''))continue;
+  images.push({id:'unplaced-'+images.length,attachmentId:att.id,src:'',position:inv.rows.length+images.length,
+   width:0,height:0,unplaced:true});
+  referenced.add(String(att.id));
+ }
+ return {...inv,images};
 }
 async function observe(inv,attachments,recognize){
  const cache=new Map(),out=[];
@@ -88,10 +118,18 @@ function combine(inv,observations,core,own={}){
   return !!((own.ownEmail&&v.includes(clean(own.ownEmail).toLowerCase()))||
    (own.ownName&&v.split(/\r?\n/).some(line=>clean(line)===clean(own.ownName).toLowerCase())));
  };
- // Prefer the innermost marked physical blocks if markers are nested.
- // A marker that wraps multiple marked blocks is not one additional signature.
- // Do not exclude any intervening material solely because an outer marker exists.
- const marked=(inv.containers||[]).filter(c=>!c.children?.length).sort((a,b)=>a.start-b.start||a.end-b.end);
+ // A wrapper around several distinct marked signatures is not itself a
+ // further occurrence. A single nested marker may describe one physical
+ // signature: preserve the outer extent if no quoted-message boundary is
+ // crossed, and the explicit names (when both supplied) agree.
+ const containers=(inv.containers||[]).filter(c=>!inv.rows.slice(c.start,c.end+1).some(line=>/^(?:From|Sent|Subject):\s/i.test(clean(line))));
+ const leaves=containers.filter(c=>!containers.some(x=>c.children?.includes(x.id)));
+ const eligible=containers.filter(c=>{
+  const descendants=leaves.filter(x=>x.id===c.id||c.children?.includes(x.id));
+  if(descendants.length!==1)return false;
+  return !c.hint||!descendants[0].hint||clean(c.hint).toLowerCase()===clean(descendants[0].hint).toLowerCase();
+ });
+ const marked=eligible.filter(c=>!eligible.some(x=>x.id!==c.id&&x.children?.includes(c.id))).sort((a,b)=>a.start-b.start||a.end-b.end);
  const assignedImages=new Set();
  for(const c of marked){
   const text=inv.rows.slice(c.start,c.end+1).map(clean).filter(Boolean).join('\n');
@@ -135,6 +173,10 @@ function combine(inv,observations,core,own={}){
   const local=choices.filter(c=>['text','hybrid'].includes(c.kind)&&c.start<=im.position&&im.position<=c.end);
   const adjacent=choices.filter(c=>['text','hybrid'].includes(c.kind)&&Math.min(Math.abs(c.start-im.position),Math.abs(c.end-im.position))<=1);
   const related=[...new Set([...local,...adjacent])];
+  if(im.unplaced){
+   if(candidate)choices.push({...candidate,alignmentUncertain:true,representation:'inline image — position unknown'});
+   continue;
+  }
   if(candidate){
    const emails=s=>String(s||'').toLowerCase().match(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/g)||[];
    const same=related.filter(c=>emails(c.preview).some(e=>emails(im.discoveryText).includes(e)));
@@ -247,5 +289,5 @@ function reconcileRepresentations(inv,htmlChoices,plainBody,core,own={}){
  return choices.sort((a,b)=>a.order-b.order||a.id.localeCompare(b.id));
 }
 
-const api={inventory,matchAttachment,observe,combine,signatureMarker,reconcileRepresentations,alignRows};if(typeof module==='object'&&module.exports)module.exports=api;else root.Step1AImageInventory=api;
+const api={inventory,plainInventory,addUnplacedInline,matchAttachment,observe,combine,signatureMarker,reconcileRepresentations,alignRows};if(typeof module==='object'&&module.exports)module.exports=api;else root.Step1AImageInventory=api;
 })(typeof window!=='undefined'?window:globalThis);
