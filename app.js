@@ -943,7 +943,7 @@ function v4AuditSignature(signatureText,parsed,resolvedName,credentials){
       residue=v4RemoveCI(residue,possibleName);
 
     for(const field of ["jobTitle","companyName","street","city","postalCode"]){
-      if(parsed[field])residue=v4RemoveCI(residue,parsed[field]);
+      if(parsed[field])for(const part of String(parsed[field]).split("\n"))residue=v4RemoveCI(residue,part);
     }
     if(parsed.state){
       const full=Object.entries(US_STATE_NAMES).find(([,abbr])=>abbr===parsed.state)?.[0]||"";
@@ -1336,24 +1336,32 @@ function v402OfficeAddressCandidates(signatureText){
   for(let i=0;i<lines.length;i++){
     const line=lines[i];
     if(!line||cleanEmail(line)||structuredPhoneObservations(line).length)continue;
-    let m=line.match(commaRx);
-    if(!m)m=line.match(suffixRx);
-    if(!m)continue;
-    const state=structuredStateAbbrev(m[3]);
-    if(!state)continue;
-
-    const prefix=m[1].trim().replace(/[,\s]+$/g,"");
-    const start=prefix.search(/(?:p\.?o\.?\s*box|\d)/i);
-    if(start<0)continue;
-
-    const label=prefix.slice(0,start).trim().replace(/[\s|:;,-]+$/g,"");
-    const street=prefix.slice(start).trim().replace(/[,\s]+$/g,"");
-    if(!street||!/\d/.test(street))continue;
-
-    out.push({
-      lineIndex:i,rawLine:line,label,street,
-      city:m[2].trim(),state,postalCode:m[4],countryOrRegion:"United States"
-    });
+    const parsePart=part=>{
+      let m=part.match(commaRx);
+      if(!m)m=part.match(suffixRx);
+      if(!m)return null;
+      const state=structuredStateAbbrev(m[3]);
+      if(!state)return null;
+      const prefix=m[1].trim().replace(/[,\s]+$/g,"");
+      const start=prefix.search(/(?:p\.?o\.?\s*box|\d)/i);
+      if(start<0)return null;
+      const label=prefix.slice(0,start).trim().replace(/[\s|:;,-]+$/g,"");
+      const street=prefix.slice(start).trim().replace(/[,\s]+$/g,"");
+      if(!street||!/\d/.test(street))return null;
+      return {lineIndex:i,rawLine:line,label,street,city:m[2].trim(),state,postalCode:m[4],countryOrRegion:"United States"};
+    };
+    const parts=line.split(/\s*\|\s*/);
+    const addresses=parts.map(parsePart);
+    if(parts.length===2&&addresses.every(Boolean)){
+      const [a,b]=addresses,po=x=>/^p\.?o\.?\s*box\b/i.test(x.street);
+      if(po(a)!==po(b)&&a.city.toLowerCase()===b.city.toLowerCase()&&a.state===b.state&&a.postalCode===b.postalCode){
+        const physical=po(a)?b:a,postal=po(a)?a:b;
+        out.push({...physical,label:physical.label||postal.label,street:physical.street+"\n"+postal.street,combined:true});
+      }else out.push(...addresses);
+    }else{
+      const single=parsePart(line);
+      if(single)out.push(single);
+    }
   }
   return out;
 }
@@ -1386,7 +1394,7 @@ function v402BranchContext(signatureText,resolvedName){
 
 function v402SelectOfficeAddress(parsed,signatureText,resolvedName){
   const candidates=v402OfficeAddressCandidates(signatureText);
-  if(candidates.length<2)return parsed;
+  if(candidates.length<2&&!candidates[0]?.combined)return parsed;
 
   const branch=v402BranchContext(signatureText,resolvedName);
   let selected=null;
