@@ -2101,7 +2101,11 @@ function senderLocalMatchesName(visibleIdentity,sender){
   if(!strong.has(local))return false;
   // A different named person in the From field outweighs a similar mailbox
   // identifier. A blank or mailbox-only display name can use strong evidence.
-  if(sf&&sl&&looksLikePersonName(cleanName(sender?.name||""))&&!sameDisplay)return false;
+  // A shortened or informal given name may differ from the printed one.
+  // Permit this only with the same surname, a shared three-letter given-name
+  // prefix and an independently strong mailbox-name pattern.
+  const compatibleGiven=sf.length>=3&&first.length>=3&&sf.slice(0,3)===first.slice(0,3);
+  if(sf&&sl&&looksLikePersonName(cleanName(sender?.name||""))&&!sameDisplay&&!(sl===last&&compatibleGiven))return false;
   return true;
 }
 function selectedSenderEmail(c,visibleIdentity,sourceBlock){
