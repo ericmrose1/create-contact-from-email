@@ -4,13 +4,13 @@ const fs=require('node:fs'),assert=require('node:assert/strict'),path=require('n
 const {test}=require('node:test');
 const D=require('../development/step1a/discovery.js'),A=require('../development/step1a/image-inventory.js');
 const source=fs.readFileSync(path.join(__dirname,'..','app.js'),'utf8').replace(/^import\s+[^\n]+\n/,'');
-const p=new Function('window','Office','document',source+'\nreturn {step1aCandidates,step1aPrepareSelected,structuredAddress,structuredPhones,phoneForOutlook,graphPayload,fieldDiffs,compactSignatureNotes,v4ContactFromSignature,v4OrganizationalHierarchy};')({}, {onReady(){}},{});
+const p=new Function('window','Office','document',source+'\nreturn {step1aCandidates,step1aPrepareSelected,structuredAddress,structuredPhones,phoneForOutlook,graphPayload,fieldDiffs,compactSignatureNotes,v4ContactFromSignature,v4OrganizationalHierarchy,selectedSenderEmail,senderLocalMatchesName};')({}, {onReady(){}},{});
 const own={ownName:'Owner',ownEmail:'owner@example.com'};
 function discover(body,observations=[],sender={displayName:'Northbridge USA',emailAddress:'desk@example.com'}){
  const inv=A.plainInventory(body);
  const occurrences=A.combine(inv,observations,D,own);
  const choices=A.distinctChoices(inv,occurrences,observations);
- const cs=p.step1aCandidates({rows:inv.rows,choices,images:observations},{itemId:'fixture',from:sender},own);
+ const cs=p.step1aCandidates({rows:inv.rows,choices,occurrences,images:observations},{itemId:'fixture',from:sender},own);
  return {inv,occurrences,choices,cs};
 }
 function parsed(body,sender){return discover(body,[],sender).cs.map(c=>p.step1aPrepareSelected(c));}
@@ -220,4 +220,64 @@ test('a role is not manufactured when printed hierarchy starts with an organizat
  const lines=['Taylor Example','Office of Research','School of Applied Science','Example University','212-555-0100','taylor@example.edu'];
  const q=p.v4OrganizationalHierarchy(lines,{email:'taylor@example.edu',businessHomePage:''},'Taylor Example');
  assert.equal(q,null);
+});
+
+
+// Quoted-message sender association and decorated signature names.
+const longCard='A.B. “Anna” O’Marsh  EA\nSr. Staff Accountant\nManager Client Advisory Services\nEnrolled agent\nProfessional Advisor\nExample CPA & Associates, P.C.\n123 Main Street Suite 334\nExample City, CT 06405-2912\n203-555-0100 ext. 22\n1-203-555-0101 Fax\nwww.example.com';
+const shortCard='AB “Anna” O’Marsh EA\nExample CPA & Associates PC\n203-555-0100 ext 22';
+const quoted=(sig,email='aomarsh@example.com')=>"From: Anna O'Marsh <"+email+">\nSent: Tuesday\nTo: Owner <owner@example.com>\nSubject: Example correspondence\n\n"+sig;
+const headerCurrent={displayName:'Other Person',emailAddress:'other@example.com'};
+test('quoted full signature: boundary, preferred name, apostrophe, credentials, PC, both roles, address and fax',()=>{
+ const [x]=parsed(quoted('This week is busy for me please let me know\n\n'+longCard),headerCurrent);
+ const q=x.parsed;
+ assert.equal(q.givenName,'Anna');assert.equal(q.surname,"O'Marsh, EA");
+ assert.equal(q.jobTitle,'Sr. Staff Accountant | Manager Client Advisory Services');
+ assert.equal(q.companyName,'Example CPA & Associates, P.C.');
+ assert.equal(q.email,'aomarsh@example.com');assert.equal(q.street,'123 Main Street Suite 334');assert.equal(q.city,'Example City');assert.equal(q.state,'CT');assert.equal(q.postalCode,'06405-2912');
+ assert.equal(q.businessPhone,'2035550100x22');assert.equal(q.businessFax,'2035550101');
+ assert.equal(q.personalNotes,longCard);assert.ok(q._emailSource);assert.ok(!q.personalNotes.includes('aomarsh@example.com'));
+});
+test('short and full versions of the same signature remain separate without invented title or address',()=>{
+ const xs=parsed(quoted(shortCard)+'\nFrom: Earlier <earlier@example.com>\nSent: Monday\n\nHello there.\n'+quoted(longCard),headerCurrent);
+ assert.equal(xs.length,2);
+ assert.equal(xs[0].parsed.email,'aomarsh@example.com');assert.equal(xs[0].parsed.jobTitle,'');assert.equal(xs[0].parsed.street,'');
+ assert.equal(xs[0].parsed.companyName,'Example CPA & Associates PC');assert.equal(xs[1].parsed.street,'123 Main Street Suite 334');
+});
+test('printed email overrides a matching quoted sender email',()=>{
+ const [x]=parsed(quoted(shortCard+'\nanna@different.example'),headerCurrent);
+ assert.equal(x.parsed.email,'anna@different.example');assert.ok(!x.parsed._emailSource);
+});
+test('current sender matching supports full names, initials, middle initials, punctuation and reversed names',()=>{
+ for(const local of ['erose','ericrose','eric.m.rose','e.m.rose','rose.e','ericr','eric','rose']){
+  assert.ok(p.senderLocalMatchesName('Eric M. Rose',{name:'Eric M. Rose',email:local+'@example.com'}),local);
+ }
+ assert.ok(p.senderLocalMatchesName("Anna O'Marsh",{name:"Anna O'Marsh",email:'aomarsh@example.com'}));
+ assert.ok(p.senderLocalMatchesName('Eric M. Rose',{name:'Rose, Eric M.',email:'erose@example.com'}));
+});
+test('unrelated or ambiguous From address cannot be borrowed on a shared domain',()=>{
+ assert.ok(!p.senderLocalMatchesName('Eric M. Rose',{name:'Edward Rose',email:'erose@example.com'}));
+ assert.ok(!p.senderLocalMatchesName('Eric M. Rose',{name:'Eric Mason',email:'eric@example.com'}));
+ assert.ok(!p.senderLocalMatchesName('Eric M. Rose',{name:'Eric M. Rose',email:'office@example.com'}));
+ assert.ok(!p.senderLocalMatchesName('Eric M. Rose',{name:'',email:'rose@example.com'}));
+ const [x]=parsed("From: Anna O'Marsh <aomarsh@example.com>\nSent: Tuesday\nFrom: Different Person\nSent: Monday\n"+shortCard,headerCurrent);
+ assert.equal(x.parsed.email,'');
+});
+test('wrapped From address is scoped to the quoted message, not To or Cc',()=>{
+ const [x]=parsed("From:\nAnna O'Marsh\n<aomarsh@example.com>\nSent: Monday\nTo: Other Person <other@example.com>\nCc: Else Person <else@example.com>\nSubject: Example\n"+shortCard,headerCurrent);
+ assert.equal(x.parsed.email,'aomarsh@example.com');
+});
+test('identical occurrences retain matching sender context but conflicting inferred addresses remain blank',()=>{
+ const matching=parsed(quoted(shortCard)+'\n'+quoted(shortCard),headerCurrent);
+ assert.equal(matching.length,1);assert.equal(matching[0].parsed.email,'aomarsh@example.com');
+ const conflict=parsed(quoted(shortCard)+'\n'+quoted(shortCard,'anna.omarsh@different.example'),headerCurrent);
+ assert.equal(conflict.length,1);assert.equal(conflict[0].parsed.email,'');
+ const later=parsed("From: Different Person <different@example.com>\nSent: Monday\n"+shortCard+'\n'+quoted(shortCard),headerCurrent);
+ assert.equal(later.length,1);assert.equal(later[0].parsed.email,'aomarsh@example.com');
+});
+test('selected image uses a From address only when the independently read identity matches and placement is known',()=>{
+ const c={discoveryKind:'image',sourceSender:{name:"Anna O'Marsh",email:'aomarsh@example.com'},sourceRows:["From: Anna O'Marsh <aomarsh@example.com>"],discovery:{start:1}};
+ assert.equal(p.selectedSenderEmail(c,"Anna O'Marsh",shortCard),'aomarsh@example.com');
+ assert.equal(p.selectedSenderEmail({...c,discovery:{...c.discovery,alignmentUncertain:true}},"Anna O'Marsh",shortCard),'');
+ assert.equal(p.selectedSenderEmail(c,'Other Person',shortCard),'');
 });
