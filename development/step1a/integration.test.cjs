@@ -24,7 +24,7 @@ async function run(){
  const second='Sender Person\nExample Corporation\n212-555-0101';
  const choices=[{id:'image:one',kind:'image',label:'Referred Person',start:0,end:0,preview:first,imageIds:['one']},{id:'text:2',kind:'text',label:'Sender Person',start:2,end:4,preview:second,imageIds:[]}];
  let discoveryCalls=0,contactReads=0,detailCalls=0;
- const window={Step1AOutlook:{async discoverItem(received,own,progress){assert.equal(received,item);assert.equal(own.ownEmail,'owner@example.test');discoveryCalls++;progress('Scanning');return {choices,images:[{id:'one',position:0,discoveryText:first,status:'examined'}],rows:['','','Sender Person','Example Corporation','212-555-0101'],bodySource:'HTML'};},async captureSelected(received,images){assert.equal(received,item);assert.equal(images.length,1);assert.equal(images[0].id,'one');detailCalls++;return images.map(im=>({...im,text:im.discoveryText,status:'detailed',issues:[]}));}}};
+ const window={Step1AOutlook:{async discoverItem(received,own,progress){assert.equal(received,item);assert.equal(own.ownEmail,'owner@example.test');discoveryCalls++;progress('Scanning');return {choices,occurrences:[...choices,{...choices[1],id:'text:duplicate'}],images:[{id:'one',position:0,discoveryText:first,status:'examined'}],rows:['','','Sender Person','Example Corporation','212-555-0101'],bodySource:'HTML'};},async captureSelected(received,images){assert.equal(received,item);assert.equal(images.length,1);assert.equal(images[0].id,'one');detailCalls++;return images.map(im=>({...im,text:im.discoveryText,status:'detailed',issues:[]}));}}};
  const src=app.replace(/^import[^\n]+\n/,'');
  const f=new Function('window','Office','document','testContactRead',src+'\nloadContacts=async()=>{testContactRead();return []}; graph=async()=>{throw Error("Unexpected Graph write")}; return {scan,compareSelected,step1aCandidates,step1aPrepareSelected,getCandidates:()=>candidates};');
  const api=f(window,Office,document,()=>contactReads++);
@@ -32,6 +32,7 @@ async function run(){
  check('Normal scan invokes Step 1A exactly once',discoveryCalls===1);
  check('No contact reads or field parsing during discovery',contactReads===0&&detailCalls===0&&api.getCandidates().every(c=>!c.parsed));
  check('Both occurrences displayed in normal list',allBoxes().length===2&&get('candidateSection').hidden===false);
+ check('Final duplicate exclusion count appears in scan status',get('status').textContent.includes('1 identical duplicate excluded'));
  check('Preview image text is visible',get('candidates').children[0].innerHTML.includes('Referred Person'));
  allBoxes()[0].checked=true;allBoxes()[0].events.change();
  allBoxes()[1].checked=true;allBoxes()[1].events.change();
@@ -47,7 +48,7 @@ async function run(){
  check('Changed message prevents stale signature processing',contactReads===2&&get('status').textContent.includes('open email changed'));
  const exported={};new Function('window',preview)(exported);
  check('Discovery module does not mount preview UI',typeof exported.Step1AOutlook?.discoverItem==='function'&&!preview.includes('step1a-launch')&&!preview.includes('Office.onReady'));
- check('Pane version is cache-busted',index.includes('Application v4.1.1')&&index.includes('app.js?v=411-20261220'));
+ check('Pane version is cache-busted',index.includes('Application v4.1.2')&&index.includes('app.js?v=412-20261228'));
  check('No separate test button or normal contact-write implementation change in this harness',!index.includes('Test Step 1A')&&!preview.includes('Test Step 1A'));
  return tests;
 }
