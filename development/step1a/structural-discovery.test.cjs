@@ -40,6 +40,31 @@ async function run(){
  check('Independent unclaimed plain-only contact preserved',c.length===2&&c[1].label==='Another Person');
  const body='Business Address:\nExample LLC\n5355 N Highway 33 Example, ID 83452\n\nShop Address:\n146 Rodeo Drive Example, ID 83422\n\nWe can do that in the coming year.\nCheers,\nExample\n\nExample Person\nOwner | Operator\nm: 307-413-0100\ne: person@example.test\n\nShop Address:\n146 Rodeo Drive, Example ID 83452\n\nFrom: Other Person';
  c=D.textChoices(body);check('Plain fallback keeps signature address and excludes separate body address',c.length===1&&c[0].label==='Example Person'&&c[0].preview.endsWith('146 Rodeo Drive, Example ID 83452'));
+
+ // Deduplication is a separate final display step; physical discovery stays
+ // exhaustive, so repeated signatures and variants remain auditable.
+ const simple='Example Person\nExample Corporation\n212-555-0100\nperson@example.test';
+ const cand=(id,text=simple,kind='text',imageIds=[])=>({id,kind,preview:text,start:0,end:3,imageIds});
+ const sigs=[cand('a'),cand('b',simple.replace('\n','\n\n')),cand('c',simple.replace('0100','0101')),cand('d',simple+'\n17 Main Lane, Albany NY 12207')];
+ let distinct=A.distinctChoices({links:[]},sigs,[]);
+ check('Identical text copies excluded; different phone or added address retained',distinct.length===3&&distinct[0].duplicateCount===2&&distinct[0].duplicateOccurrenceIds.join(',')==='a,b'&&sigs.length===4);
+ distinct=A.distinctChoices({links:[]},[cand('a'),cand('b',simple.replace('Example Corporation','New Corporation')),cand('c',simple.replace('Example Person','Example Person\nOwner'))],[]);
+ check('Changed employer or title is a separate choice',distinct.length===3);
+ distinct=A.distinctChoices({links:[]},[{...cand('a'),links:[{text:'Website',href:'https://example.test/one'}]},{...cand('b'),links:[{text:'Website',href:'https://example.test/two'}]}],[]);
+ check('Different hyperlink destinations not collapsed',distinct.length===2);
+ const pics=[{id:'x',status:'examined',imageFingerprint:'same-original-bytes',discoveryText:'Example Person'},{id:'y',status:'examined',imageFingerprint:'same-original-bytes',discoveryText:'Example Person typo'},{id:'z',status:'examined',imageFingerprint:'different-original-bytes',discoveryText:'Example Person'}];
+ distinct=A.distinctChoices({links:[]},[cand('a','Example Person','image',['x']),cand('b','Example Person typo','image',['y']),cand('c','Example Person','image',['z'])],pics);
+ check('Identical original graphics excluded despite OCR variation; changed graphic retained',distinct.length===2&&distinct[0].duplicateCount===2);
+ distinct=A.distinctChoices({links:[]},[cand('a',simple,'hybrid',['x']),cand('b',simple,'hybrid',['y']),cand('c',simple,'hybrid',['z']),cand('d',simple.replace('0100','0101'),'hybrid',['x'])],pics);
+ check('Hybrid duplicate requires equal visible text and graphics',distinct.length===3&&distinct[0].duplicateCount===2);
+ const uncertain=[{id:'u',status:'unread'},{id:'v',status:'unread'}];
+ distinct=A.distinctChoices({links:[]},[cand('a',simple,'hybrid',['u']),cand('b',simple,'hybrid',['v'])],uncertain);
+ check('Unreadable graphics prevent duplicate exclusion',distinct.length===2);
+ distinct=A.distinctChoices({links:[]},[cand('a'),{...cand('b'),alignmentUncertain:true}],[]);
+ check('Uncertain physical alignment remains selectable',distinct.length===2);
+ distinct=A.distinctChoices({links:[]},[cand('a','Example','image',['x']),{...cand('b','Example','image',['y'])}],pics.map(im=>im.id==='y'?{...im,href:'https://example.test/different'}:im));
+ check('Same image with different link remains selectable',distinct.length===2);
+
  return checks;
 }
 module.exports=run;
