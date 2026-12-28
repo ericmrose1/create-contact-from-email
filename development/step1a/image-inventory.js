@@ -158,5 +158,83 @@ function combine(inv,observations,core,own={}){
  }
  return choices.sort((a,b)=>a.start-b.start||a.id.localeCompare(b.id));
 }
-const api={inventory,matchAttachment,observe,combine,signatureMarker};if(typeof module==='object'&&module.exports)module.exports=api;else root.Step1AImageInventory=api;
+
+// Comparison-only normalization. The chosen source text itself is untouched.
+function rowKey(raw){
+ return clean(raw).replace(/[\u00ad\u200b-\u200d\ufeff]/g,'')
+  .replace(/<\s*(?:https?:\/\/|mailto:|tel:)[^>]*>/gi,' ')
+  .replace(/^\[cid:[^\]]+\]$/i,'')
+  .replace(/\s+/g,' ').trim().toLowerCase();
+}
+// Align the two representations by their physical reading order, not by
+// global email/name identity. Repeated identical rows are matched one-to-one.
+function alignRows(htmlRows,plainRows){
+ const seq=rows=>rows.map((v,i)=>({i,k:rowKey(v)})).filter(x=>x.k);
+ const a=seq(htmlRows),b=seq(plainRows),out=new Map();
+ const cols=b.length+1,cells=(a.length+1)*cols;
+ if(cells<=3000000&&Math.min(a.length,b.length)<65535){
+  const dp=new Uint16Array(cells);
+  for(let i=a.length-1;i>=0;i--)for(let j=b.length-1;j>=0;j--){
+   const p=i*cols+j;dp[p]=a[i].k===b[j].k?1+dp[p+cols+1]:Math.max(dp[p+cols],dp[p+1]);
+  }
+  let i=0,j=0;
+  while(i<a.length&&j<b.length){
+   if(a[i].k===b[j].k){out.set(b[j].i,a[i].i);i++;j++;}
+   else if(dp[(i+1)*cols+j]>dp[i*cols+j+1])i++;else j++;
+  }
+ }else{
+  // Bounded conservative fallback for unusually large chains: only unique
+  // exact row anchors, in source order. Unaligned choices remain reviewable.
+  const index=new Map(),counts=new Map();
+  for(const x of a){if(index.has(x.k))index.set(x.k,-1);else index.set(x.k,x.i);}
+  for(const x of b)counts.set(x.k,(counts.get(x.k)||0)+1);
+  let cursor=-1;
+  for(const x of b){const h=index.get(x.k);if(counts.get(x.k)===1&&h!==undefined&&h>cursor){out.set(x.i,h);cursor=h;}}
+ }
+ return out;
+}
+function reconcileRepresentations(inv,htmlChoices,plainBody,core,own={}){
+ if(!clean(plainBody))return htmlChoices;
+ const rows=String(plainBody).replace(/\r\n?/g,'\n').split('\n');
+ const aligned=alignRows(inv.rows,rows);
+ const choices=htmlChoices.map(c=>({...c,order:c.start}));
+ const plain=core.textChoices(rows.join('\n'),own);
+ for(const p of plain){
+  const hits=[];
+  for(let i=p.start;i<=p.end;i++)if(aligned.has(i))hits.push({p:i,h:aligned.get(i),key:rowKey(rows[i])});
+  // Physical overlap with a single HTML span is stronger evidence than
+  // merely sharing a person's name or email elsewhere in the chain.
+  const overlaps=choices.filter(c=>!c.sourceRows&&hits.some(h=>h.h>=c.start&&h.h<=c.end));
+  const strong=overlaps.filter(c=>{
+   const inside=hits.filter(h=>h.h>=c.start&&h.h<=c.end);
+   return inside.length>=2||inside.some(h=>{const e=core.evidence(h.key);return e.email||e.phone;});
+  });
+  if(strong.length){
+   // Explicit spans stay intact. For an unmarked text-only span, accept a
+   // more complete plain-text version only if all visible HTML lines are
+   // contained in that same plain occurrence, with no other overlap.
+   if(strong.length===1&&overlaps.length===1){
+    const c=strong[0],other=hits.some(h=>h.h<c.start||h.h>c.end);
+    const htmlKeys=c.preview.split('\n').map(rowKey).filter(Boolean),plainKeys=p.preview.split('\n').map(rowKey).filter(Boolean);
+    const contains=htmlKeys.every(k=>plainKeys.includes(k));
+    if(!c.boundarySource&&c.kind==='text'&&contains&&plainKeys.length>htmlKeys.length&&!other){
+     Object.assign(c,{preview:p.preview,label:p.label,sourceRows:rows,start:p.start,end:p.end,representation:'plain-text extension'});
+    }
+   }
+   // If a plain candidate spans more than one known physical signature,
+   // it is not a new occurrence. Do not combine the HTML occurrences.
+   // Remaining unmatched fragments require a separate confident discovery.
+   continue;
+  }
+  // Unmatched plain candidates are preserved for review. Do not silently
+  // merge them on identity alone, or pretend uncertain alignment is exact.
+  const known=hits.length?hits[0].h:null;
+  choices.push({...p,id:'plain:'+p.id,imageIds:[],sourceRows:rows,
+   order:known===null?inv.rows.length+p.start:known,
+   representation:'plain-text only',alignmentUncertain:known===null});
+ }
+ return choices.sort((a,b)=>a.order-b.order||a.id.localeCompare(b.id));
+}
+
+const api={inventory,matchAttachment,observe,combine,signatureMarker,reconcileRepresentations,alignRows};if(typeof module==='object'&&module.exports)module.exports=api;else root.Step1AImageInventory=api;
 })(typeof window!=='undefined'?window:globalThis);
