@@ -1435,12 +1435,12 @@ function v402SelectOfficeAddress(parsed,signatureText,resolvedName){
 }
 
 
-function v4ContactFromSignature(senderName,senderEmail,signatureText){
+function v4ContactFromSignature(senderName,senderEmail,signatureText,logoEvidence=null){
   const original=v4VisibleSignatureBlock(signatureText);
   const base=structuredContactFromSignature(senderName,senderEmail,original);
   v4FillPartialAddress(base,original);
   const resolvedName=structuredResolvedName(senderName,original);
-  const credentials=v4FindCredentials(norm(original).split("\n"),resolvedName);
+  const credentials=v4FindCredentials(norm(original).split("\n").map(line=>logoEvidence?.lines.includes(line.trim())?"":line),resolvedName);
 
   v402SelectOfficeAddress(base,original,resolvedName);
   v4ResidualTitleCompany(base,original,resolvedName,credentials);
@@ -1450,6 +1450,11 @@ function v4ContactFromSignature(senderName,senderEmail,signatureText){
   if(np.middleName)base.middleName=np.middleName;
   if(np.surname)base.surname=np.surname+(credentials.length?", "+credentials.join(", "):"");
 
+  // Only replace a domain-derived placeholder, never an explicit employer.
+  if(logoEvidence&&(!base.companyName||[v4CompanyFromDomain(base.email,base.businessHomePage),companyFromDomain(base.email,base.businessHomePage)].some(x=>x&&x.toLowerCase()===base.companyName.toLowerCase()))){
+    const key=structuredCompanyLineKey(base.companyName);
+    if(!key||!logoEvidence.visibleLines.some(line=>structuredCompanyLineKey(line)===key))base.companyName=logoEvidence.company;
+  }
   base.signature=original;
   base.personalNotes=compactSignatureNotes(original);
 
@@ -1963,6 +1968,25 @@ function selectedSenderEmail(c,visibleIdentity,sourceBlock){
   if(!host||host!==email.split("@")[1])return "";
   return email;
 }
+// A selected hybrid logo may corroborate an organization name by exact
+// domain initials. Do not interpret these graphic-only words as credentials.
+function selectedLogoEvidence(c,email){
+  if(c.discoveryKind!=="hybrid"||!email)return null;
+  const domain=email.split("@")[1]||"";
+  const stem=domain.split(".")[0].split("-")[0].toLowerCase();
+  if(!/^[a-z]{3,6}$/.test(stem)||/^(?:gmail|outlook|hotmail|icloud|yahoo|aol|protonmail|live)$/.test(stem))return null;
+  const visibleLines=String(c.text||"").split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  const found=[];
+  for(const im of c.sourceImages||[]){
+    const lines=String(im.text||"").split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+    const words=lines.join(" ").split(/\s+/);
+    if(im.status!=="detailed"||words.length<3||words.length>6||!words.every(w=>/^[A-Za-z]{2,30}$/.test(w)))continue;
+    if(words.map(w=>w[0].toLowerCase()).join("")!==stem)continue;
+    const company=words.map(w=>w===w.toUpperCase()?w[0]+w.slice(1).toLowerCase():w).join(" ");
+    found.push({company,visibleLines,lines:lines.filter(line=>!visibleLines.includes(line))});
+  }
+  return found.length===1?found[0]:null;
+}
 function step1aPrepareSelected(c){
   const sourceBlock=step1aSelectedText(c);
   if(!sourceBlock.trim())throw new Error("No readable signature text is available for this occurrence.");
@@ -1988,7 +2012,7 @@ function step1aPrepareSelected(c){
   // corroborating identity evidence. It is not a discovery criterion.
   let emailFromSender=false;
   if(!email&&!isImage){email=selectedSenderEmail(c,visibleIdentity,sourceBlock);emailFromSender=!!email;}
-  const parsed=v4ContactFromSignature(visibleIdentity,email,sourceBlock);
+  const parsed=v4ContactFromSignature(visibleIdentity,email,sourceBlock,selectedLogoEvidence(c,email));
   if(emailFromSender)parsed._emailSource="Email supplied from matching sender metadata, not printed in the signature; verify before saving.";
   parsed.signature=sourceBlock;parsed.personalNotes=compactSignatureNotes(sourceBlock);
   parsed._debug={...(parsed._debug||{}),source:isImage?"Selected occurrence; Step 1B OCR":"Selected Step 1A text occurrence"};
