@@ -14,7 +14,7 @@
   }
   const count = e=>Object.values(e).filter(Boolean).length;
   const header = s=>/^(?:(?:From|Sent|To|Cc|Bcc|Subject|Date):\s|On .{1,200}wrote:)/i.test(s);
-  const boundary = s=>header(s)||/^(?:CONFIDENTIALITY NOTICE|DISCLAIMER|CAUTION:|\[?EXTERNAL\b|[-_]{5,}|Please consider the environment)/i.test(s);
+  const boundary = s=>header(s)||/^(?:CONFIDENTIALITY NOTICE|DISCLAIMER|CAUTION:|\[?EXTERNAL\b|[-_]{5,}|Please consider the environment|If you are not the intended recipient\b|This (?:email|e-mail|message) (?:and its attachments )?(?:is|may be) confidential\b)/i.test(s);
   const closing = s=>/^[?•*\s]*(?:thanks|thank you|kind regards|best regards|regards|sincerely|respectfully|cheers|best)[!,.\s]*$/i.test(s.replace(/\s+/g,' '));
   const decoration = s=>!s||/^[?\s_=*\-•|]+$/.test(s)||/^\[cid:[^\]]+\]$/i.test(s)||/^<[^<>]+\.(?:png|jpe?g|gif|pdf)>$/i.test(s)||/^\[Application\b.*description automatically generated.*\]/i.test(s);
   // Layout clues are not a dictionary of possible names, companies or titles.
@@ -52,6 +52,8 @@
     }return spans;
   }
   const addressHeading=s=>/^(?:(?:business|office|shop|mailing|postal|shipping|physical|billing|registered|street)\s+)?address\s*:\s*$/i.test(s);
+  const socialHeading=s=>/^(?:follow\s+us(?:\s+on)?|connect\s+with\s+us(?:\s+on)?|social\s+media)\s*:\s*$/i.test(s);
+  const socialList=s=>/(?:instagram|linkedin|facebook|vimeo|youtube|twitter|pinterest)/i.test(s)&&s.split(/\s*[|•·]\s*/).length>1;
   function textChoices(body,{ownEmail='',ownName=''}={}){
     const rows=String(body||'').replace(/\r\n?/g,'\n').split('\n'), out=[];
     let run=[];
@@ -113,6 +115,11 @@
         const before=run.some(r=>{const e=evidence(r.text);return e.email||e.phone;});
         const after=rows.slice(i+1,i+7).map(visible).find(x=>!decoration(x));
         if(before&&after&&evidence(after).postal){run.push({text:t,i});return;}
+      }
+      if(socialHeading(t)){
+        const before=run.some(r=>{const e=evidence(r.text);return e.email||e.phone||e.web;});
+        const after=rows.slice(i+1,i+7).map(visible).find(x=>!decoration(x));
+        if(before&&after&&(socialList(after)||evidence(after).web)){run.push({text:t,i});return;}
       }
       if(prose(t)){flush();return;}
       run.push({text:t,i});
