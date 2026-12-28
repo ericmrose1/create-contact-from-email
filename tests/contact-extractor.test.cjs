@@ -4,7 +4,7 @@ const fs=require('node:fs'),assert=require('node:assert/strict'),path=require('n
 const {test}=require('node:test');
 const D=require('../development/step1a/discovery.js'),A=require('../development/step1a/image-inventory.js');
 const source=fs.readFileSync(path.join(__dirname,'..','app.js'),'utf8').replace(/^import\s+[^\n]+\n/,'');
-const p=new Function('window','Office','document',source+'\nreturn {step1aCandidates,step1aPrepareSelected,structuredAddress,structuredPhones,phoneForOutlook,graphPayload,fieldDiffs,compactSignatureNotes,v4ContactFromSignature};')({}, {onReady(){}},{});
+const p=new Function('window','Office','document',source+'\nreturn {step1aCandidates,step1aPrepareSelected,structuredAddress,structuredPhones,phoneForOutlook,graphPayload,fieldDiffs,compactSignatureNotes,v4ContactFromSignature,v4OrganizationalHierarchy};')({}, {onReady(){}},{});
 const own={ownName:'Owner',ownEmail:'owner@example.com'};
 function discover(body,observations=[],sender={displayName:'Northbridge USA',emailAddress:'desk@example.com'}){
  const inv=A.plainInventory(body);
@@ -170,4 +170,54 @@ test('never assign sender email to independently identified different person',()
 test('explicit signature email overrides unrelated sender metadata',()=>{
  const [a]=parsed('Regards,\nKimberly Tate\nSenior Project Manager\nHarbor Design LLC\nktate@harbordesign.com\nOffice: 203-555-0176',{displayName:'Rita Solano',emailAddress:'rita@northbridge.com'});
  assert.equal(a.name,'Kimberly Tate');assert.equal(a.parsed.email,'ktate@harbordesign.com');
+});
+
+
+// Organizational hierarchy regressions: synthetic fixtures, no private email content.
+const agency='Avery Example\nNatural Resource Specialist\nRegional Habitat Monitoring System (RHMS)\nField Operations Division\nDepartment of Resource Protection\n123 Main Street\nExample City, CO 80202\n303-555-0100\navery@example.gov';
+test('printed role and parent agency outrank residual and domain guesses',()=>{
+ const [a]=parsed('From: Avery Example <avery@example.gov>\n'+agency+'\nFrom: Earlier\nOwner\nowner@example.com');
+ assert.equal(a.name,'Avery Example');
+ assert.equal(a.parsed.jobTitle,'Natural Resource Specialist');
+ assert.equal(a.parsed.companyName,'Department of Resource Protection');
+ assert.equal(a.parsed.personalNotes,agency);
+ assert.equal(a.parsed.street,'123 Main Street');
+ assert.equal(a.parsed.email,'avery@example.gov');
+ assert.ok(a.parsed._audit.recognizedNonField.some(x=>x.text==='Field Operations Division'));
+ assert.ok(a.parsed._audit.recognizedNonField.some(x=>x.text==='Regional Habitat Monitoring System (RHMS)'));
+ assert.ok(!a.parsed._audit.unaccountedText.includes('Field Operations Division'));
+});
+test('organizational levels work with unfamiliar job titles and educational institutions',()=>{
+ const sig='Taylor Example\nResearch Fellow\nMaterials Testing Laboratory\nSchool of Applied Science\nExample University\n212-555-0100\ntaylor@example.edu';
+ const q=p.v4ContactFromSignature('Taylor Example','taylor@example.edu',sig);
+ assert.equal(q.jobTitle,'Research Fellow');
+ assert.equal(q.companyName,'Example University');
+ assert.equal(q.personalNotes,sig);
+ assert.equal(q._organizationHierarchy.levels.join('|'),'Materials Testing Laboratory|School of Applied Science');
+});
+test('abbreviated program name need not be an exact first-letter acronym when organizational head is explicit',()=>{
+ const sig='Avery Example\nTechnical Liaison\nRegional Resource Protection System (RRRPS)\nMonitoring Division\nMinistry of Resource Protection\navery@example.gov\n303-555-0100';
+ const q=p.v4ContactFromSignature('Avery Example','avery@example.gov',sig);
+ assert.equal(q.jobTitle,'Technical Liaison');
+ assert.equal(q.companyName,'Ministry of Resource Protection');
+});
+test('printed legal employer still works with a clear subordinate division',()=>{
+ const sig='Taylor Example\nField Coordinator\nOperations Division\nExample Building LLC\n212-555-0100\ntaylor@example.com';
+ const q=p.v4ContactFromSignature('Taylor Example','taylor@example.com',sig);
+ assert.equal(q.jobTitle,'Field Coordinator');assert.equal(q.companyName,'Example Building LLC');
+});
+test('unexplained intermediate text does not establish a hierarchy by position alone',()=>{
+ const sig='Taylor Example\nResearch Fellow\nMaking tomorrow better\nExample University\n212-555-0100\ntaylor@example.edu';
+ const q=p.v4ContactFromSignature('Taylor Example','taylor@example.edu',sig);
+ assert.equal(q._organizationHierarchy,undefined);
+});
+test('a different explicit legal entity prevents an assumed parent hierarchy',()=>{
+ const sig='Taylor Example\nResearch Fellow\nIndependent Research LLC\nSchool of Applied Science\nExample University\n212-555-0100\ntaylor@example.edu';
+ const q=p.v4ContactFromSignature('Taylor Example','taylor@example.edu',sig);
+ assert.equal(q._organizationHierarchy,undefined);
+});
+test('a role is not manufactured when printed hierarchy starts with an organizational unit',()=>{
+ const lines=['Taylor Example','Office of Research','School of Applied Science','Example University','212-555-0100','taylor@example.edu'];
+ const q=p.v4OrganizationalHierarchy(lines,{email:'taylor@example.edu',businessHomePage:''},'Taylor Example');
+ assert.equal(q,null);
 });

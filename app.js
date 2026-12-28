@@ -922,6 +922,11 @@ function v4AuditSignature(signatureText,parsed,resolvedName,credentials){
       continue;
     }
 
+    if(parsed._organizationHierarchy?.levels.some(v=>normAuditLine(v)===normAuditLine(line))){
+      recognized.push({text:line,category:"organizational hierarchy (retained in Notes)"});
+      continue;
+    }
+
     const nonField=v4RecognizedNonFieldLine(line);
     if(nonField){recognized.push({text:line,category:nonField});continue}
     let residue=line;
@@ -1013,11 +1018,69 @@ function v4CompanyFromDomain(senderEmail,site){
   }).join(" ");
 }
 
+// Resolve a printed organizational hierarchy before guessing from a
+// domain or ranking free-form title candidates. The structural indicators
+// are grammatical organization levels, not dictionaries of names or jobs.
+// Require a named person, an adjacent role, a subordinate organizational
+// level and a distinct parent organization before the contact details.
+function v4OrganizationalHierarchy(lines,parsed,resolvedName){
+  const key=v=>String(v||"").trim().replace(/\s+/g," ").toLowerCase();
+  if(!resolvedName)return null;
+  const identity=key(resolvedName);
+  const nameLine=lines.findIndex(v=>key(v)===identity||key(credentialIdentity(v))===identity);
+  if(nameLine<0)return null;
+  // An optional acronym is a label on the same organizational row.
+  const heading=v=>String(v).replace(/\s+\([A-Z0-9]{2,12}\)$/,"");
+  const parent=v=>/^(?:department|ministry|agency|bureau|commission|authority|university|college|institute|association|foundation|council|board|city|county|town)\s+(?:of|for)\s+\S/i.test(heading(v))||
+    /\b(?:university|college|institute|association|foundation|council|authority|commission|agency|hospital|department)\s*$/i.test(heading(v))||
+    structuredLegalCompanyEvidence(v);
+  const unit=v=>/^(?:division|department|office|bureau|school|faculty|center|centre|laboratory|program|section|unit|branch)\s+(?:of|for)\s+\S/i.test(heading(v))||
+    /\b(?:division|department|office|bureau|school|faculty|center|centre|laboratory|program|section|unit|branch|team|service|system)\s*$/i.test(heading(v));
+  // A directly expanded acronym can corroborate another level of a hierarchy.
+  const expanded=v=>{
+    const m=String(v).match(/^(.+?)\s+\(([A-Z]{3,12})\)$/);
+    if(!m)return false;
+    const words=m[1].match(/[\p{L}\p{N}]+/gu)||[];
+    const initial=x=>x.map(w=>w[0].toUpperCase()).join("");
+    return words.length>=3&&(initial(words)===m[2]||
+      initial(words.filter(w=>!/^(?:of|the|and|for|in|to|a|an)$/i.test(w)))===m[2]);
+  };
+  const contact=v=>cleanEmail(v)||structuredPhoneObservations(v).length||structuredWebsiteLike(v)||
+    /\b\d{5}(?:-\d{4})?\b/.test(v)||(parsed.street&&key(v).includes(key(parsed.street)))||
+    /^\d+\s+/.test(v)||structuredLocationOnlyLine(v);
+  const header=[];
+  let hasContact=false;
+  for(let i=nameLine+1;i<lines.length;i++){
+    const v=lines[i];
+    if(contact(v)){hasContact=true;break;}
+    if(v4RecognizedNonFieldLine(v)||v4CredentialList(v).length||!structuredPlausibleTitleText(v))return null;
+    // This inference only concerns separate, contiguous printed rows.
+    if(structuredDelimitedParts(v).length!==1)return null;
+    header.push(v);
+  }
+  if(!hasContact||header.length<3)return null;
+  const role=header[0],company=header.at(-1),levels=header.slice(1,-1);
+  if(parent(role)||unit(role)||expanded(role)||structuredCompanyMatchesDomain(role,parsed.email,parsed.businessHomePage))return null;
+  if(!parent(company)||!levels.every(v=>unit(v)||parent(v)||expanded(v)))return null;
+  // A separate legal employer among the intermediate levels is ambiguous.
+  if(levels.some(v=>structuredLegalCompanyEvidence(v)))return null;
+  if(lines.slice(0,nameLine).some(v=>structuredLegalCompanyEvidence(v)||structuredCompanyMatchesDomain(v,parsed.email,parsed.businessHomePage)))return null;
+  return {role,company,levels};
+}
+
 function v4ResidualTitleCompany(parsed,signatureText,resolvedName,credentials){
   const sig=v4VisibleSignatureBlock(signatureText);
   const lines=norm(sig).split("\n").map(x=>String(x||"").replace(/\s+/g," ").trim()).filter(Boolean);
   const email=parsed.email||"",site=parsed.businessHomePage||"";
   const np=nameParts(resolvedName||""),surname=np.surname||"";
+
+  const hierarchy=v4OrganizationalHierarchy(lines,parsed,resolvedName);
+  if(hierarchy){
+    parsed.jobTitle=hierarchy.role;
+    parsed.companyName=hierarchy.company;
+    parsed._organizationHierarchy=hierarchy;
+    return parsed;
+  }
 
   if(parsed.jobTitle&&(structuredLocationOnlyLine(parsed.jobTitle)||v4RecognizedNonFieldLine(parsed.jobTitle)||
      cleanEmail(parsed.jobTitle)||structuredPhoneObservations(parsed.jobTitle).length))parsed.jobTitle="";
