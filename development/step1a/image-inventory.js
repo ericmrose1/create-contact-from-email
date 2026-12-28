@@ -53,7 +53,7 @@ function inventory(html,Parser=root.DOMParser){
   if(block||marker)next();
  }
  for(const child of source.childNodes)walk(child);
- return {body:rows.join('\n'),rows,images,links,containers};
+ return {body:rows.join('\n'),rows,images,links,containers,format:'html'};
 }
 function matchAttachment(im,attachments){
  if(im.attachmentId){
@@ -78,7 +78,7 @@ function plainInventory(body){
    images.push({id:'plain-img-'+images.length,position,src:'cid:'+m[1],width:0,height:0});
   }
  }
- return {rows,body:rows.join('\n'),images,links:[],containers:[]};
+ return {rows,body:rows.join('\n'),images,links:[],containers:[],format:'plain'};
 }
 // Independently inspect inline attachments that were not referenced in the
 // available body markup. Their position/occurrence count cannot be inferred.
@@ -295,33 +295,39 @@ function reconcileRepresentations(inv,htmlChoices,plainBody,core,own={}){
 // occurrence in the already established source order as representative.
 function distinctChoices(inv,choices,observations,attachments=[]){
  const byId=new Map(observations.map(im=>[im.id,im]));
- const normText=v=>String(v||'').replace(/\r\n?/g,'\n').split('\n').map(x=>x.replace(/\u00a0/g,' ').replace(/[ \t]+/g,' ').trim()).filter(Boolean).join('\n');
- const linkKey=l=>[normText(l.text),clean(l.href)];
+ // Do not normalize case, punctuation, internal whitespace, addresses,
+ // phone formatting, or any other captured signature content here.
+ const exactText=v=>String(v??'').replace(/\r\n?/g,'\n');
  const keyFor=c=>{
   if(c.alignmentUncertain||c.kind==='possible-image')return null;
-  const ids=c.imageIds||[];
-  const images=ids.map(id=>byId.get(id));
+  const ids=c.imageIds||[],images=ids.map(id=>byId.get(id));
   if(images.some(im=>!im||im.unplaced||im.status!=='examined'))return null;
-  // An unassociated image inside a text/hybrid span makes equality uncertain.
-  if(!c.sourceRows&&observations.some(im=>im.status!=='tiny'&&!im.unplaced&&im.position>=c.start&&im.position<=c.end&&!ids.includes(im.id)))return null;
-  const fingerprints=[];
+  // If graphics in this span were not confidently assigned, the complete
+  // contents cannot be compared. Even tiny unread images are not proof
+  // of equality. Preserve the choice rather than making an assumption.
+  if(!c.sourceRows&&observations.some(im=>!im.unplaced&&im.position>=c.start&&im.position<=c.end&&!ids.includes(im.id)))return null;
+  const rows=c.sourceRows||inv.rows;
+  const slot=position=>Number.isInteger(position)&&Array.isArray(rows)
+   ?rows.slice(c.start,Math.max(c.start,position)).filter(v=>String(v??'').trim()).length:null;
+  const graphics=[];
   for(const im of images){
    const att=matchAttachment(im,attachments);
    const asset=im.imageFingerprint?['bytes',im.imageFingerprint]:
     att?.id?['attachment',String(att.id)]:
     /^data:image\/(?:png|jpe?g|gif|webp|bmp);base64,/i.test(im.src||'')?['data',im.src]:null;
    if(!asset)return null;
-   fingerprints.push([asset,clean(im.href),normText(im.alt)]);
+   graphics.push([asset,exactText(im.href),exactText(im.alt),im.width??null,im.height??null,c.kind==='image'?null:slot(im.position)]);
   }
   const links=c.links||(!c.sourceRows?(inv.links||[]).filter(l=>l.position>=c.start&&l.position<=c.end):[]);
-  // For an image-only signature compare original graphic identity rather
-  // than imperfect OCR transcriptions. Keep text and hybrid variants distinct.
-  const content=c.kind==='image'?'':normText(c.preview);
-  if(c.kind==='image'&&!fingerprints.length||c.kind!=='image'&&!content)return null;
-  // Plain-only text has no reliable hidden hyperlink inventory. Do not
-  // equate it to an HTML occurrence with unavailable link evidence.
-  const source=c.sourceRows?'plain':inv.containers||inv.links?'inventory':'plain';
-  return JSON.stringify([c.kind,content,fingerprints,links.map(linkKey),source]);
+  const linkKeys=links.map(l=>[exactText(l.text),exactText(l.href),slot(l.position)]);
+  const content=c.kind==='image'?'':exactText(c.preview);
+  if(c.kind==='image'&&!graphics.length||c.kind!=='image'&&!content)return null;
+  // Include original nonblank rows as a second equality check, including
+  // URL wrappers the display text may omit. Ignore only blank padding and
+  // leading/trailing row whitespace used for layout by the inventory.
+  const raw=c.kind==='image'||!Array.isArray(rows)?null:rows.slice(c.start,c.end+1).map(v=>exactText(v).trim()).filter(Boolean);
+  const source=c.sourceRows?'plain':inv.format||'inventory';
+  return JSON.stringify([source,c.kind,content,raw,graphics,linkKeys]);
  };
  const groups=new Map(),out=[];
  for(const c of choices){
