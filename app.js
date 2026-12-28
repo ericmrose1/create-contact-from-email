@@ -1882,10 +1882,7 @@ function diagnosticPanel(parsed){
 
 
 
-// v4.0.0 — stricter image-signature OCR classification.
-// Normal text/HTML parsing still runs first. OCR is invoked only when no usable
-// contact candidate was found, which keeps ordinary emails fast.
-let __tesseractPromise=null;
+
 
 
 function signatureDiscoveryText(body){
@@ -1913,8 +1910,7 @@ function step1aCandidates(result,item,own){
     };
   });
 }
-// Interim handoff to the existing contact parser. The original image
-// occurrence is retained; its preliminary OCR is not yet detailed Step 1B OCR.
+// Assemble the selected occurrence using its detailed OCR results when available.
 function step1aSelectedText(c){
   if(c.discoveryKind==="possible-image")throw new Error("The original signature image could not be read. Scan again or use a readable original email before creating this contact.");
   const visible=String(c.text||"");
