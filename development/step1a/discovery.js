@@ -65,11 +65,17 @@
       if(!block.length)return;
       const first=block.findIndex(r=>count(evidence(r.text))>0);
       if(first<0)return;
-      // A short informal sign-off immediately before the full matching
-      // name is not the opening line of the contact card.
+      // A separated one-word valediction followed by a full printed name
+      // is correspondence, not the first line of the contact card.
+      // Keep wrapped given/surname rows and unrelated text intact.
       if(block.length>=3&&/^\p{L}[\p{L}'’\-]*$/u.test(block[0].text)&&
-        lineKey(block[1].text).startsWith(lineKey(block[0].text)+' ')&&
-        block[1].i-block[0].i>1)block=block.slice(1);
+        block[1].i-block[0].i>1){
+        const first=lineKey(block[0].text);
+        const next=lineKey(block[1].text);
+        const previous=rows.slice(0,block[0].i).map(visible).filter(x=>!decoration(x)).at(-1)||'';
+        const fullName=/^\p{L}[\p{L}'’.\-]*(?:\s+\p{L}[\p{L}'’.\-]*){1,4}$/u.test(block[1].text);
+        if(next.startsWith(first+' ')||(closing(previous)&&fullName&&next[0]===first[0]))block=block.slice(1);
+      }
       const text=block.map(x=>x.text).join('\n');
       const own=ownBlock(text);
       const all=evidence(text);
