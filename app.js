@@ -208,20 +208,6 @@ function splitNameTitleLine(line){
   return null;
 }
 
-function headerIdentity(value){
-  const raw=String(value||"").trim();
-  const email=cleanEmail(raw);
-  let name=raw;
-  if(email)name=name.replace(new RegExp(email.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"),"i")," ");
-  name=name
-    .replace(/<[^>]*>/g," ")
-    .replace(/\[[^\]]*mailto:[^\]]*\]/ig," ")
-    .replace(/\bmailto:\S+/ig," ")
-    .replace(/[<>]/g," ")
-    .replace(/\s+/g," ")
-    .trim();
-  return {name:cleanName(name),email};
-}
 
 function title(sig,authoritativeName=""){
   const lines=norm(sig).split("\n").map(x=>x.trim()).filter(Boolean);
@@ -528,7 +514,6 @@ function address(sig){
 
   return{street,city:location.city,state:location.state,postalCode:location.postalCode,countryOrRegion:"United States"};
 }
-function signatureScore(line){let s=0;if(cleanEmail(line))s+=3;if(phoneTokens(line).length)s+=2;if(/\b(?:www\.|https?:\/\/)/i.test(line))s+=2;if(/\b[A-Z]{2}\s+\d{5}(?:-\d{4})?\b/.test(line))s+=2;if(/^\d{1,6}\s+/.test(line))s+=1;const low=" "+line.toLowerCase();if(COMPANY_WORDS.some(w=>low.includes(w)))s+=2;if(TITLE_WORDS.some(w=>low.includes(w)))s+=1;if(looksLikePersonName(line))s+=1;return s}
 
 
 const US_STATE_NAMES={
@@ -783,40 +768,6 @@ function structuredPlausibleTitleText(v){
   return true;
 }
 
-function structuredDiscoverSignatures(body,currentName,currentEmail,myEmail){
-  // Stage 1 only: locate and freeze complete visible signature blocks.
-  // Do not parse fields here and do not use missing Outlook fields to change a boundary.
-  return captureSignatureBlocks(body,currentName||"",currentEmail||"",myEmail||"");
-}
-
-function structuredCandidateMeta(body,items,currentName,currentEmail){
-  const segments=allMessageSegments(body,currentName||"",currentEmail||"");
-  const counters=new Map();
-  return [...items].sort((a,b)=>(a.globalStart??0)-(b.globalStart??0)).map(c=>{
-    const gs=c.globalStart??0;
-    let segmentIndex=0;
-    for(let i=0;i<segments.length;i++){
-      if(gs>=segments[i].start&&gs<=Math.max(segments[i].start,segments[i].end)){segmentIndex=i;break}
-      if(gs>segments[i].end)segmentIndex=i;
-    }
-    const identity=cleanEmail(c.email)||String(c.name||"").toLowerCase().replace(/\s+/g," ").trim()||"unknown";
-    const base=segmentIndex+"|"+identity;
-    const occurrence=(counters.get(base)||0)+1;
-    counters.set(base,occurrence);
-    return {candidate:c,key:base+"|"+occurrence,segmentIndex,occurrence,identity};
-  });
-}
-
-function mergeSignatureCandidateRepresentations(textBody,textItems,htmlBody,htmlItems,currentName,currentEmail){
-  const ta=structuredCandidateMeta(textBody,textItems,currentName,currentEmail);
-  const ha=structuredCandidateMeta(htmlBody,htmlItems,currentName,currentEmail);
-  const map=new Map();
-  for(const x of ta)map.set(x.key,{...x,sourceRank:0});
-  for(const x of ha)if(!map.has(x.key))map.set(x.key,{...x,sourceRank:1});
-  return [...map.values()]
-    .sort((a,b)=>a.segmentIndex-b.segmentIndex||a.occurrence-b.occurrence||a.sourceRank-b.sourceRank)
-    .map(x=>x.candidate);
-}
 
 
 const V4_CREDENTIAL_EXCLUSIONS=new Set([
@@ -992,7 +943,7 @@ function v4AuditSignature(signatureText,parsed,resolvedName,credentials){
       residue=v4RemoveCI(residue,possibleName);
 
     for(const field of ["jobTitle","companyName","street","city","postalCode"]){
-      if(parsed[field])residue=v4RemoveCI(residue,parsed[field]);
+      if(parsed[field])for(const part of String(parsed[field]).split("\n"))residue=v4RemoveCI(residue,part);
     }
     if(parsed.state){
       const full=Object.entries(US_STATE_NAMES).find(([,abbr])=>abbr===parsed.state)?.[0]||"";
@@ -1385,24 +1336,32 @@ function v402OfficeAddressCandidates(signatureText){
   for(let i=0;i<lines.length;i++){
     const line=lines[i];
     if(!line||cleanEmail(line)||structuredPhoneObservations(line).length)continue;
-    let m=line.match(commaRx);
-    if(!m)m=line.match(suffixRx);
-    if(!m)continue;
-    const state=structuredStateAbbrev(m[3]);
-    if(!state)continue;
-
-    const prefix=m[1].trim().replace(/[,\s]+$/g,"");
-    const start=prefix.search(/(?:p\.?o\.?\s*box|\d)/i);
-    if(start<0)continue;
-
-    const label=prefix.slice(0,start).trim().replace(/[\s|:;,-]+$/g,"");
-    const street=prefix.slice(start).trim().replace(/[,\s]+$/g,"");
-    if(!street||!/\d/.test(street))continue;
-
-    out.push({
-      lineIndex:i,rawLine:line,label,street,
-      city:m[2].trim(),state,postalCode:m[4],countryOrRegion:"United States"
-    });
+    const parsePart=part=>{
+      let m=part.match(commaRx);
+      if(!m)m=part.match(suffixRx);
+      if(!m)return null;
+      const state=structuredStateAbbrev(m[3]);
+      if(!state)return null;
+      const prefix=m[1].trim().replace(/[,\s]+$/g,"");
+      const start=prefix.search(/(?:p\.?o\.?\s*box|\d)/i);
+      if(start<0)return null;
+      const label=prefix.slice(0,start).trim().replace(/[\s|:;,-]+$/g,"");
+      const street=prefix.slice(start).trim().replace(/[,\s]+$/g,"");
+      if(!street||!/\d/.test(street))return null;
+      return {lineIndex:i,rawLine:line,label,street,city:m[2].trim(),state,postalCode:m[4],countryOrRegion:"United States"};
+    };
+    const parts=line.split(/\s*\|\s*/);
+    const addresses=parts.map(parsePart);
+    if(parts.length===2&&addresses.every(Boolean)){
+      const [a,b]=addresses,po=x=>/^p\.?o\.?\s*box\b/i.test(x.street);
+      if(po(a)!==po(b)&&a.city.toLowerCase()===b.city.toLowerCase()&&a.state===b.state&&a.postalCode===b.postalCode){
+        const physical=po(a)?b:a,postal=po(a)?a:b;
+        out.push({...physical,label:physical.label||postal.label,street:physical.street+"\n"+postal.street,combined:true});
+      }else out.push(...addresses);
+    }else{
+      const single=parsePart(line);
+      if(single)out.push(single);
+    }
   }
   return out;
 }
@@ -1435,7 +1394,7 @@ function v402BranchContext(signatureText,resolvedName){
 
 function v402SelectOfficeAddress(parsed,signatureText,resolvedName){
   const candidates=v402OfficeAddressCandidates(signatureText);
-  if(candidates.length<2)return parsed;
+  if(candidates.length<2&&!candidates[0]?.combined)return parsed;
 
   const branch=v402BranchContext(signatureText,resolvedName);
   let selected=null;
@@ -1476,12 +1435,12 @@ function v402SelectOfficeAddress(parsed,signatureText,resolvedName){
 }
 
 
-function v4ContactFromSignature(senderName,senderEmail,signatureText){
+function v4ContactFromSignature(senderName,senderEmail,signatureText,logoEvidence=null){
   const original=v4VisibleSignatureBlock(signatureText);
   const base=structuredContactFromSignature(senderName,senderEmail,original);
   v4FillPartialAddress(base,original);
   const resolvedName=structuredResolvedName(senderName,original);
-  const credentials=v4FindCredentials(norm(original).split("\n"),resolvedName);
+  const credentials=v4FindCredentials(norm(original).split("\n").map(line=>logoEvidence?.lines.includes(line.trim())?"":line),resolvedName);
 
   v402SelectOfficeAddress(base,original,resolvedName);
   v4ResidualTitleCompany(base,original,resolvedName,credentials);
@@ -1491,6 +1450,11 @@ function v4ContactFromSignature(senderName,senderEmail,signatureText){
   if(np.middleName)base.middleName=np.middleName;
   if(np.surname)base.surname=np.surname+(credentials.length?", "+credentials.join(", "):"");
 
+  // Only replace a domain-derived placeholder, never an explicit employer.
+  if(logoEvidence&&(!base.companyName||[v4CompanyFromDomain(base.email,base.businessHomePage),companyFromDomain(base.email,base.businessHomePage)].some(x=>x&&x.toLowerCase()===base.companyName.toLowerCase()))){
+    const key=structuredCompanyLineKey(base.companyName);
+    if(!key||!logoEvidence.visibleLines.some(line=>structuredCompanyLineKey(line)===key))base.companyName=logoEvidence.company;
+  }
   base.signature=original;
   base.personalNotes=compactSignatureNotes(original);
 
@@ -1725,22 +1689,6 @@ function structuredContactFromSignature(senderName,senderEmail,signatureText){
   };
   return result;
 }
-function parseContactFromSignature(senderName,senderEmail,signatureText){
-  const sig=cleanSignatureText(signatureText);
-  const inferred=inferPersonName(sig);
-  const senderLooksHuman=looksLikePersonName(senderName||"");
-  const resolvedName=senderLooksHuman?cleanName(senderName):(inferred||"");
-  const site=website(sig,senderEmail);
-  return Object.assign(
-    {},
-    nameParts(resolvedName),
-    {companyName:company(sig,resolvedName,senderEmail,site),jobTitle:title(sig,resolvedName),email:cleanEmail(senderEmail)},
-    phones(sig),
-    {businessHomePage:site},
-    address(sig),
-    {signature:sig,personalNotes:sig}
-  );
-}
 
 function sameEmail(a,b){return cleanEmail(a)&&cleanEmail(a)===cleanEmail(b)}
 function cleanSignatureText(sig){
@@ -1760,250 +1708,16 @@ function cleanSignatureText(sig){
   while(lines.length&&isClosingPhrase(lines[0]))lines.shift();
   return lines.join("\n");
 }
-function allMessageSegments(body,currentName,currentEmail){
-  const lines=norm(body).split("\n");
-  const headers=[];
-  for(let i=0;i<lines.length;i++){
-    const m=lines[i].match(/^\s*From:\s*(.+)$/i);
-    if(!m)continue;
-    const id=headerIdentity(m[1]);
-    if(id.email||id.name)headers.push({i,name:id.name,email:cleanEmail(id.email)});
-  }
-  const segments=[];
-  const firstHeader=headers.length?headers[0].i:lines.length;
-  segments.push({start:0,end:firstHeader-1,name:cleanName(currentName||""),email:cleanEmail(currentEmail),authoritative:true,text:lines.slice(0,firstHeader).join("\n")});
-  for(let h=0;h<headers.length;h++){
-    const a=headers[h],b=headers[h+1]?headers[h+1].i:lines.length;
-    segments.push({start:a.i+1,end:b-1,name:cleanName(a.name||""),email:cleanEmail(a.email),authoritative:true,text:lines.slice(a.i+1,b).join("\n")});
-  }
-  return segments;
-}
 
 // -----------------------------------------------------------------------------
 // Stage 1: immutable signature capture
 // -----------------------------------------------------------------------------
 // A captured block is the source of truth for both Notes and all downstream
 // parsing.  Field detection is deliberately forbidden from changing the block.
-function signatureCaptureLine(v){
-  const out=v4DisplayText(signatureDiscoveryText(String(v||"")))
-    .replace(/[\u00ad\u200b-\u200d\ufeff]/g,"")
-    .replace(/\u00a0/g," ")
-    .replace(/[ \t]+$/g,"");
-  // Outlook plain text can expose inline-logo attachment placeholders that are
-  // not visible signature text.  Do not copy those transport artifacts to Notes.
-  if(/^\s*<image\d+\.(?:png|jpe?g|gif|bmp|webp)>\s*$/i.test(out))return "";
-  return out;
-}
-function signatureHardBoundary(line){
-  const v=String(line||"").trim();
-  if(!v)return false;
-  if(/^\s*(?:from|sent|to|cc|bcc|subject):\s*/i.test(v))return true;
-  if(/^(?:confidentiality notice|confidential notice|legal notice|disclaimer)\b/i.test(v))return true;
-  if(/\b(?:this communication|this e-?mail).{0,45}\bconfidential\b/i.test(v))return true;
-  return false;
-}
-function visibleNameAtLine(line,identityName=""){
-  const direct=cleanName(signatureNameFromLine(line)||personNameFromLine(line)||"");
-  if(direct&&(!identityName||nameMatchesIdentity(line,identityName)))return direct;
-  return "";
-}
-function signatureAnchorEvidence(lines,start,identityEmail){
-  const probe=[];
-  let nonblank=0;
-  for(let j=start;j<lines.length&&j<start+24&&nonblank<12;j++){
-    const v=signatureCaptureLine(lines[j]);
-    if(signatureHardBoundary(v)&&j>start)break;
-    if(!v.trim())continue;
-    probe.push(v.trim());nonblank++;
-  }
-  const t=probe.join("\n");
-  if(identityEmail&&sameEmail(cleanEmail(t),identityEmail))return true;
-  if(phoneTokens(t).length)return true;
-  if(/\b[A-Z]{2}\s*,?\s*\d{5}(?:-\d{4})?\b/i.test(t))return true;
-  if(/\b(?:inc\.?|incorporated|llc|l\.l\.c\.?|corp\.?|corporation|ltd\.?|limited|llp|pllc|gmbh|s\.a\.?|s\.r\.l\.?|p\.c\.?)\b/i.test(t))return true;
-  if(/https?:\/\/|www\.|@[a-z0-9.-]+\.[a-z]{2,}/i.test(t))return true;
-  if(TITLE_WORDS.some(x=>t.toLowerCase().includes(x)))return true;
-  return false;
-}
-function captureSignatureFromStart(lines,start,identityName,identityEmail){
-  if(start<0||start>=lines.length)return null;
-  let end=start;
-  let blankRun=0,nonblank=0;
-  for(let j=start;j<lines.length&&j<start+60&&nonblank<32;j++){
-    const raw=signatureCaptureLine(lines[j]);
-    const v=raw.trim();
-    if(j>start&&signatureHardBoundary(v))break;
-    if(j>start&&v&&nameMatchesIdentity(v,identityName))break;
-    if(!v){
-      blankRun++;
-      // Outlook often inserts a blank line between every signature row.  Only a
-      // long visual gap is considered a boundary, and only after content exists.
-      if(blankRun>=3&&nonblank>=2&&!signatureContinuationAhead(lines,j))break;
-      end=j;
-      continue;
-    }
-    blankRun=0;
-    // A long prose paragraph after signature evidence is not signature material.
-    if(j>start&&nonblank>=2&&v.length>180&&/[.!?]$/.test(v)&&!cleanEmail(v)&&!phoneTokens(v).length)break;
-    end=j;nonblank++;
-  }
-  if(!signatureAnchorEvidence(lines,start,identityEmail))return null;
-  const block=v4VisibleSignatureBlock(lines.slice(start,end+1).map(signatureCaptureLine).join("\n"));
-  if(!block)return null;
-  return {start,end,block};
-}
 
 // Find signature owners from the visible block, not just the From header.
 // Some Outlook plain-text bodies split a visually single-line name across
 // separated first/last-name lines. Evidence from title/company/email is required.
-function captureVisibleNameInfo(lines,start){
-  const first=signatureCaptureLine(lines[start]).trim();
-  if(!first||signatureHardBoundary(first)||isClosingPhrase(first)||/^(?:hi|hello|dear|hey|good morning|good afternoon)\b/i.test(first))return null;
-  const single=v=>/^[A-Z][A-Za-z'’\-]{1,34}$/.test(v);
-  const following=[];
-  for(let j=start+1;j<lines.length&&j<=start+18&&following.length<8;j++){
-    const v=signatureCaptureLine(lines[j]).trim();
-    if(signatureHardBoundary(v))break;
-    if(v)following.push({index:j,value:v});
-  }
-  let name=cleanName(signatureNameFromLine(first)||personNameFromLine(first)||"");
-  let nameEnd=start;
-  if(!name&&single(first)&&following.length&&single(following[0].value)){
-    const combined=first+" "+following[0].value;
-    if(looksLikePersonName(combined)){
-      name=combined;
-      nameEnd=following[0].index;
-    }
-  }
-  if(!name)return null;
-  const after=following.filter(x=>x.index>nameEnd).slice(0,6).map(x=>x.value);
-  const shortField=v=>v.length<=75&&v.split(/\s+/).length<=9&&!/[!?]$/.test(v)&&!cleanEmail(v);
-  const titleIndex=after.slice(0,2).findIndex(v=>shortField(v)&&TITLE_WORDS.some(t=>v.toLowerCase().includes(t)));
-  if(titleIndex<0)return null;
-  const hasCompany=after.slice(titleIndex+1,titleIndex+4).some(v=>shortField(v)&&(structuredLegalCompanyEvidence(v)||structuredCompanyEvidence(v)));
-  if(!hasCompany)return null;
-  return {name,start};
-}
-function captureVisibleNameAnchors(lines,myEmail){
-  const anchors=[];
-  for(let i=0;i<lines.length;i++){
-    const candidate=captureVisibleNameInfo(lines,i);
-    if(!candidate)continue;
-    let email="";
-    for(let j=i+1;j<lines.length&&j<i+85;j++){
-      const v=signatureCaptureLine(lines[j]);
-      if(signatureHardBoundary(v))break;
-      const e=cleanEmail(v);
-      if(e&&!sameEmail(e,myEmail)){email=e;break}
-    }
-    if(email)anchors.push({...candidate,email});
-  }
-  return anchors;
-}
-function signatureContinuationAhead(lines,at){
-  // Preserve layout gaps inside signatures but not email headers/disclaimers.
-  for(let j=at+1;j<lines.length&&j<=at+22;j++){
-    const v=signatureCaptureLine(lines[j]).trim();
-    if(signatureHardBoundary(v))return false;
-    if(!v)continue;
-    if(cleanEmail(v)||structuredPhoneObservations(v).length||/\b[A-Z]{2}\s*\d{5}(?:-\d{4})?\b/.test(v)||
-       /\b(?:[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})\b/i.test(v)||/\bwww\.|https?:\/\//i.test(v))return true;
-  }
-  return false;
-}
-
-function captureSegmentSignatureBlocks(segment,myEmail){
-  const identityEmail=cleanEmail(segment.email||"");
-  const identityName=cleanName(segment.name||"");
-  if(identityEmail&&sameEmail(identityEmail,myEmail))return [];
-  const lines=norm(segment.text||"").split("\n");
-  const starts=[];
-
-  // Best anchor: the person's visibly written name.  This outranks directory
-  // metadata and preserves the order the signer actually used.
-  if(identityName){
-    for(let i=0;i<lines.length;i++)if(nameMatchesIdentity(signatureCaptureLine(lines[i]),identityName))starts.push(i);
-  }
-
-  // Fallback: a visible signature email with a nearby human name above it.
-  if(!starts.length&&identityEmail){
-    for(let i=0;i<lines.length;i++){
-      if(!sameEmail(cleanEmail(signatureCaptureLine(lines[i])),identityEmail))continue;
-      for(let j=i-1;j>=Math.max(0,i-18);j--){
-        const v=signatureCaptureLine(lines[j]).trim();
-        if(signatureHardBoundary(v))break;
-        if(!v||isClosingPhrase(v))continue;
-        const n=cleanName(signatureNameFromLine(v)||personNameFromLine(v)||"");
-        if(n){starts.push(j);break}
-      }
-    }
-  }
-
-  const localNames=new Map();
-  for(const a of captureVisibleNameAnchors(lines,myEmail)){
-    starts.push(a.start);localNames.set(a.start,a);
-  }
-  const out=[],used=[];
-  for(const start of [...new Set(starts)].sort((a,b)=>a-b)){
-    if(used.some(r=>start>=r.start&&start<=r.end))continue;
-    const cap=captureSignatureFromStart(lines,start,identityName,identityEmail);
-    if(!cap)continue;
-    const visibleName=localNames.get(start)?.name||visibleNameAtLine(lines[start],identityName)||inferPersonName(cap.block)||identityName;
-    const email=localNames.get(start)?.email||cleanEmail(cap.block)||identityEmail;
-    const parsed=v4ContactFromSignature(visibleName,email,cap.block);
-    // Freeze the full Stage 1 source. Notes is a separate compact text copy.
-    parsed.signature=cap.block;
-    parsed.personalNotes=compactSignatureNotes(cap.block);
-    parsed._debug={...(parsed._debug||{}),source:"Stage 1 immutable signature capture",capturedStart:cap.start,capturedEnd:cap.end};
-    out.push({
-      score:100,name:visibleName||identityName,email,text:cap.block,rawSignatureBlock:cap.block,
-      parsed,candidateType:"signature",physicalOccurrence:true,
-      occurrenceKey:`capture:${segment.start}:${cap.start}:${cap.end}`,
-      globalStart:segment.start+cap.start,globalEnd:segment.start+cap.end
-    });
-    used.push({start:cap.start,end:cap.end});
-  }
-  return out;
-}
-function captureGenericSignatureBlocks(body,myEmail,claimed){
-  const lines=norm(body||"").split("\n"),out=[];
-  const ranges=claimed||[];
-  const overlaps=(a,b)=>ranges.some(r=>!(b<r.start||a>r.end));
-  for(let i=0;i<lines.length;i++){
-    const current=signatureCaptureLine(lines[i]);
-    if(signatureHardBoundary(current))continue;
-    const email=cleanEmail(current);
-    if(!email||sameEmail(email,myEmail))continue;
-    let start=-1,name="";
-    for(let j=i-1;j>=Math.max(0,i-18);j--){
-      const v=signatureCaptureLine(lines[j]).trim();
-      if(signatureHardBoundary(v))break;
-      if(!v||isClosingPhrase(v))continue;
-      const n=cleanName(signatureNameFromLine(v)||personNameFromLine(v)||"");
-      if(n){start=j;name=n;break}
-    }
-    if(start<0)continue;
-    const cap=captureSignatureFromStart(lines,start,name,email);
-    if(!cap||overlaps(cap.start,cap.end))continue;
-    const parsed=v4ContactFromSignature(name,email,cap.block);
-    parsed.signature=cap.block;parsed.personalNotes=compactSignatureNotes(cap.block);
-    parsed._debug={...(parsed._debug||{}),source:"Stage 1 generic immutable signature capture",capturedStart:cap.start,capturedEnd:cap.end};
-    out.push({score:70,name,email,text:cap.block,rawSignatureBlock:cap.block,parsed,candidateType:"signature",physicalOccurrence:true,occurrenceKey:`generic-capture:${cap.start}:${cap.end}`,globalStart:cap.start,globalEnd:cap.end});
-    ranges.push({start:cap.start,end:cap.end});
-  }
-  return out;
-}
-function captureSignatureBlocks(body,currentName,currentEmail,myEmail){
-  const segments=allMessageSegments(body,currentName,currentEmail),out=[],ranges=[];
-  for(const seg of segments){
-    for(const c of captureSegmentSignatureBlocks(seg,myEmail)){
-      out.push(c);ranges.push({start:c.globalStart,end:c.globalEnd});
-    }
-  }
-  out.push(...captureGenericSignatureBlocks(body,myEmail,ranges));
-  out.sort((a,b)=>(a.globalStart??0)-(b.globalStart??0));
-  return out;
-}
 
 function nameMatchesIdentity(line,identityName){
   const raw=cleanName(signatureNameFromLine(line)||personNameFromLine(line)||"");
@@ -2153,43 +1867,7 @@ function renderCandidates(){
   $("candidateSection").hidden=false
 }
 function html(s){return String(s||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]))}
-function visibleSignatureTextFromNode(node){
-  try{
-    const clone=node.cloneNode(true);
-    clone.querySelectorAll("script,style,noscript").forEach(n=>n.remove());
-    clone.querySelectorAll("a").forEach(a=>{
-      const href=(a.getAttribute("href")||"").trim();
-      let visible=(a.textContent||"").replace(/\s+/g," ").trim();
-      if(!visible){
-        if(/^mailto:/i.test(href)) visible=decodeURIComponent(href.replace(/^mailto:/i,"").split("?")[0]);
-        else if(/^tel:/i.test(href)) visible=decodeURIComponent(href.replace(/^tel:/i,"").split("?")[0]);
-        else if(/^https?:/i.test(href)){const decoded=decodeProofpointUrl(href);if(!isJunkResourceUrl(decoded)) visible=normalizeWebsiteUrl(decoded)}
-      }
-      a.replaceWith(clone.ownerDocument.createTextNode(visible?` ${visible} `:" "));
-    });
-    clone.querySelectorAll("img").forEach(img=>{
-      const alt=(img.getAttribute("alt")||img.getAttribute("title")||"").replace(/\s+/g," ").trim();
-      const safeAlt=isJunkResourceUrl(alt)?"":alt;
-      img.replaceWith(clone.ownerDocument.createTextNode(safeAlt?` ${safeAlt} `:" "));
-    });
-    clone.querySelectorAll("br").forEach(br=>br.replaceWith(clone.ownerDocument.createTextNode("\n")));
-    clone.querySelectorAll("tr,p,div,li,table,blockquote").forEach(el=>el.appendChild(clone.ownerDocument.createTextNode("\n")));
-    // Separate table cells with a space rather than a blank line; this preserves same-row phone labels.
-    clone.querySelectorAll("td,th").forEach(el=>el.appendChild(clone.ownerDocument.createTextNode(" ")));
-    return norm(clone.textContent||"")
-      .replace(/[\u200B-\u200D\uFEFF]/g,"")
-      .split("\n")
-      .map(x=>x.replace(/[ \t]+/g," ").trim())
-      .filter(Boolean)
-      .join("\n");
-  }catch(_){return ""}
-}
-function htmlBodyToText(htmlText){
-  try{
-    const doc=new DOMParser().parseFromString(htmlText||"","text/html");
-    return visibleSignatureTextFromNode(doc.body);
-  }catch(_){return ""}
-}
+
 function diagnosticRows(parsed){
   const vals=[
     ["Company",parsed.companyName],["Job title",parsed.jobTitle],["Business / Office",parsed.businessPhone],["Mobile",parsed.mobilePhone],["Fax",parsed.businessFax],
@@ -2204,294 +1882,8 @@ function diagnosticPanel(parsed){
 
 
 
-// v4.0.0 — stricter image-signature OCR classification.
-// Normal text/HTML parsing still runs first. OCR is invoked only when no usable
-// contact candidate was found, which keeps ordinary emails fast.
-let __tesseractPromise=null;
-function loadTesseract(){
-  if(window.Tesseract)return Promise.resolve(window.Tesseract);
-  if(__tesseractPromise)return __tesseractPromise;
-  __tesseractPromise=new Promise((resolve,reject)=>{
-    const sc=document.createElement("script");
-    sc.src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
-    sc.async=true;
-    sc.onload=()=>window.Tesseract?resolve(window.Tesseract):reject(new Error("OCR library loaded but was unavailable."));
-    sc.onerror=()=>reject(new Error("Unable to load the OCR library."));
-    document.head.appendChild(sc);
-  });
-  return __tesseractPromise;
-}
-function imageMimeFromName(name){
-  const n=String(name||"").toLowerCase();
-  if(n.endsWith(".png"))return "image/png";
-  if(n.endsWith(".gif"))return "image/gif";
-  if(n.endsWith(".webp"))return "image/webp";
-  if(n.endsWith(".bmp"))return "image/bmp";
-  return "image/jpeg";
-}
-function attachmentImageDataUrl(item,att){
-  return new Promise(resolve=>{
-    try{
-      item.getAttachmentContentAsync(att.id,r=>{
-        if(r.status!==Office.AsyncResultStatus.Succeeded)return resolve("");
-        const c=r.value||{},content=c.content||"";
-        if(!content)return resolve("");
-        if(/^data:image\//i.test(content))return resolve(content);
-        // File attachments/inline images are normally returned as base64.
-        if(String(c.format||"").toLowerCase().includes("base64") || /^[A-Za-z0-9+/=\r\n]+$/.test(content.slice(0,200))){
-          return resolve(`data:${imageMimeFromName(att.name)};base64,${content.replace(/\s+/g,"")}`);
-        }
-        resolve("");
-      });
-    }catch(_){resolve("")}
-  });
-}
-function htmlImageHints(htmlText){
-  const out=[];
-  try{
-    const doc=new DOMParser().parseFromString(htmlText||"","text/html");
-    for(const img of [...doc.querySelectorAll("img")]){
-      const src=(img.getAttribute("src")||"").trim();
-      if(!src)continue;
-      const w=parseInt(img.getAttribute("width")||img.style?.width||"0",10)||0;
-      const h=parseInt(img.getAttribute("height")||img.style?.height||"0",10)||0;
-      // Signature cards are usually wide; keep unknown-size images too because Outlook
-      // frequently strips width/height attributes from inline images.
-      const likely=(w===0||h===0||(w>=220&&h>=55)||(w/h>=2.2&&w>=180));
-      if(!likely)continue;
-      if(/^data:image\//i.test(src) || /^https?:\/\//i.test(src))out.push(src);
-    }
-  }catch(_){ }
-  return [...new Set(out)];
-}
-async function imageSignatureSources(item,htmlText){
-  const sources=htmlImageHints(htmlText);
-  const atts=Array.from(item.attachments||[]).filter(a=>{
-    const n=String(a.name||"").toLowerCase();
-    return !!a.isInline || /\.(png|jpe?g|gif|webp|bmp)$/i.test(n);
-  }).slice(0,8);
-  for(const a of atts){const d=await attachmentImageDataUrl(item,a);if(d)sources.push(d)}
-  return [...new Set(sources)].slice(0,8);
-}
-function smartTitleCase(v){
-  const x=String(v||"").trim();
-  if(!x)return"";
-  if(x===x.toUpperCase())return x.toLowerCase().replace(/\b[a-z]/g,c=>c.toUpperCase());
-  return x;
-}
-function ocrJobTitle(text,currentName){
-  const lines=norm(text).split("\n").map(x=>x.trim()).filter(Boolean);
-  const target=cleanName(currentName||"").toLowerCase();
-  let start=0;
-  if(target){const i=lines.findIndex(l=>cleanName(l).toLowerCase()===target||cleanName(l).toLowerCase().startsWith(target+" "));if(i>=0)start=i+1;}
-  for(let i=start;i<Math.min(lines.length,start+5);i++){
-    const line=lines[i];
-    if(cleanEmail(line)||/\d{3}[\s.\-]*\d{3}/.test(line)||/\b\d{5}(?:-\d{4})?\b/.test(line)||/^www\.|https?:/i.test(line))break;
-    const low=line.toLowerCase();
-    if(TITLE_WORDS.some(t=>low.includes(t))&&!COMPANY_WORDS.some(w=>(" "+low).includes(w)))return smartTitleCase(line.replace(/^[-|•·—–\s]+|[-|•·—–\s]+$/g,""));
-  }
-  return"";
-}
 
-function strictOcrPhones(text){
-  const raw=norm(text).replace(/©/g,"O").replace(/®/g,"O");
-  const out={businessPhone:"",mobilePhone:"",businessFax:""};
-  function fmt(num,ext){return phoneForOutlook(num+(ext?` x${ext}`:""));}
 
-  const dt=raw.match(/(?:^|[\n|•;\s])(?:direct\s*[/&+\-]\s*text|direct\s+text|text\s*[/&+\-]\s*direct)\s*[:.\-]?\s*((?:\+?1[\s.\-]?)?(?:\(?\d{3}\)?[\s.\-]*)\d{3}[\s.\-]*\d{4})(?:\s*(?:x|ext\.?|extension)\s*[:.\-]?\s*(\d+))?/im);
-  if(dt)out.mobilePhone=fmt(dt[1],dt[2]);
-
-  const office=raw.match(/(?:^|[\n|•;\s])(?:office|business|phone|tel|telephone|O|0)\s*[:.\-]?\s*((?:\+?1[\s.\-]?)?(?:\(?\d{3}\)?[\s.\-]*)\d{3}[\s.\-]*\d{4})(?:\s*(?:x|ext\.?|extension)\s*[:.\-]?\s*(\d+))?/im);
-  if(office)out.businessPhone=fmt(office[1],office[2]);
-
-  const direct=raw.match(/(?:^|[\n|•;\s])(?:direct|D)\s*[:.\-]?\s*((?:\+?1[\s.\-]?)?(?:\(?\d{3}\)?[\s.\-]*)\d{3}[\s.\-]*\d{4})(?:\s*(?:x|ext\.?|extension)\s*[:.\-]?\s*(\d+))?/im);
-  if(direct){
-    const val=fmt(direct[1],direct[2]);
-    if(direct[2])out.businessPhone=val;
-    else if(!out.mobilePhone)out.mobilePhone=val;
-  }
-
-  if(!out.mobilePhone){
-    const mobile=raw.match(/(?:^|[\n|•;\s])(?:mobile|cell|cellular|M|C)\s*[:.\-]?\s*((?:\+?1[\s.\-]?)?(?:\(?\d{3}\)?[\s.\-]*)\d{3}[\s.\-]*\d{4})(?:\s*(?:x|ext\.?|extension)\s*[:.\-]?\s*(\d+))?/im);
-    if(mobile)out.mobilePhone=fmt(mobile[1],mobile[2]);
-  }
-
-  const fax=raw.match(/(?:^|[\n|•;\s])(?:fax|F)\s*[:.\-]?\s*((?:\+?1[\s.\-]?)?(?:\(?\d{3}\)?[\s.\-]*)\d{3}[\s.\-]*\d{4})(?:\s*(?:x|ext\.?|extension)\s*[:.\-]?\s*(\d+))?/im);
-  if(fax)out.businessFax=fmt(fax[1],fax[2]);
-
-  if(!out.businessPhone && !out.mobilePhone){
-    const matches=[...raw.matchAll(/((?:\+?1[\s.\-]?)?(?:\(?\d{3}\)?[\s.\-]*)\d{3}[\s.\-]*\d{4})(?:\s*(?:x|ext\.?|extension)\s*[:.\-]?\s*(\d+))?/gi)];
-    if(matches.length===1)out.businessPhone=fmt(matches[0][1],matches[0][2]);
-  }
-
-  if(out.businessPhone===out.mobilePhone)out.mobilePhone="";
-  if(out.businessPhone===out.businessFax)out.businessFax="";
-  return out;
-}
-function ocrCompanyFromText(text,currentEmail,site){
-  const lines=norm(text).split("\n").map(x=>x.replace(/\s+/g," ").trim()).filter(Boolean);
-  for(let i=0;i<lines.length;i++){
-    const line=lines[i],low=" "+line.toLowerCase();
-    if(cleanEmail(line)||/^www\.|https?:/i.test(line)||/\d{3}[\s.\-]*\d{3}/.test(line))continue;
-    if(COMPANY_WORDS.some(w=>low.includes(w))){
-      if(/^(concrete|construction|design|engineering|electric|electrical|builders|architects|architecture)$/i.test(line) && i>0){
-        const prev=lines[i-1];
-        if(prev && prev.length<35 && !cleanEmail(prev) && !/\d/.test(prev) && !TITLE_WORDS.some(t=>prev.toLowerCase().includes(t))){
-          return smartTitleCase(prev+" "+line);
-        }
-      }
-      return smartTitleCase(line);
-    }
-  }
-  return companyFromDomain(currentEmail,site);
-}
-function sourceToDataUrl(src){
-  return new Promise((resolve)=>{
-    if(/^data:image\//i.test(src||""))return resolve(src);
-    try{
-      const im=new Image();im.crossOrigin="anonymous";
-      im.onload=()=>{
-        try{
-          const c=document.createElement("canvas");c.width=im.naturalWidth;c.height=im.naturalHeight;
-          c.getContext("2d").drawImage(im,0,0);resolve(c.toDataURL("image/png"));
-        }catch(_){resolve("")}
-      };
-      im.onerror=()=>resolve("");
-      im.src=src;
-    }catch(_){resolve("")}
-  });
-}
-function cropSignatureTextSide(src){
-  return new Promise(async resolve=>{
-    try{
-      const data=await sourceToDataUrl(src);if(!data)return resolve("");
-      const im=new Image();
-      im.onload=()=>{
-        try{
-          if(!im.naturalWidth||!im.naturalHeight||im.naturalWidth/im.naturalHeight<2.2)return resolve("");
-          const c=document.createElement("canvas");
-          c.width=Math.max(1,Math.floor(im.naturalWidth*0.58));c.height=im.naturalHeight;
-          c.getContext("2d").drawImage(im,0,0,c.width,im.naturalHeight,0,0,c.width,im.naturalHeight);
-          resolve(c.toDataURL("image/png"));
-        }catch(_){resolve("")}
-      };
-      im.onerror=()=>resolve("");
-      im.src=data;
-    }catch(_){resolve("")}
-  });
-}
-
-function repairOcrStateAndCountry(parsed,text){
-  const out={...parsed};
-  let st=String(out.state||"").toUpperCase().trim();
-  const zip=String(out.postalCode||"").trim() || ((norm(text).match(/\b\d{5}(?:-\d{4})?\b/)||[])[0]||"");
-  if(!out.postalCode&&zip)out.postalCode=zip;
-  if(!US_STATES.has(st) && zip){
-    const z=parseInt(zip.slice(0,3),10);
-    // Common OCR confusion for ID -> 10/1D/IO. Idaho ZIP prefixes are 832-838.
-    if(z>=832&&z<=838)st="ID";
-    else {
-      const near=norm(text).match(new RegExp(`[,\\s]+([A-Z0-9]{2})\\s+${zip.replace(/[-]/g,"\\-")}`,'i'));
-      if(near){const tok=near[1].toUpperCase().replace(/^1D$/,"ID").replace(/^I0$/,"ID").replace(/^10$/,"ID");if(US_STATES.has(tok))st=tok;}
-    }
-  }
-  if(st&&US_STATES.has(st))out.state=st;
-  // A recognized US state OR a normal five-digit ZIP is enough to infer country.
-  if(!out.countryOrRegion && (US_STATES.has(String(out.state||"").toUpperCase()) || /^\d{5}(?:-\d{4})?$/.test(zip)))out.countryOrRegion="United States";
-  return out;
-}
-function repairOcrParsed(parsed,text,currentName,currentEmail){
-  let out={...parsed};
-  const exactTitle=ocrJobTitle(text,currentName);
-  if(exactTitle)out.jobTitle=exactTitle;
-  const strictPhones=strictOcrPhones(text);
-  out.businessPhone=strictPhones.businessPhone;
-  out.mobilePhone=strictPhones.mobilePhone;
-  out.businessFax=strictPhones.businessFax;
-  out=repairOcrStateAndCountry(out,text);
-  const site=website(text,currentEmail)||out.businessHomePage||"";
-  out.businessHomePage=site;
-  const co=ocrCompanyFromText(text,currentEmail,site);
-  if(co)out.companyName=co;
-  // Outlook's From header remains authoritative for the sender identity/email.
-  const np=nameParts(currentName||[out.givenName,out.surname].filter(Boolean).join(" "));
-  if(currentName)Object.assign(out,np);
-  if(currentEmail)out.email=String(currentEmail).toLowerCase();
-  return out;
-}
-
-function ocrSignatureScore(text,currentName,currentEmail){
-  const t=cleanSignatureText(text||"");if(!t)return -999;
-  let score=t.split("\n").reduce((n,l)=>n+signatureScore(l),0);
-  const nm=cleanName(currentName||"").toLowerCase();
-  if(nm&&t.toLowerCase().includes(nm))score+=8;
-  if(currentEmail&&t.toLowerCase().includes(String(currentEmail).toLowerCase()))score+=7;
-  const ph=phones(t),ad=address(t);
-  if(ph.businessPhone||ph.mobilePhone)score+=5;
-  if(ad.state&&ad.postalCode)score+=6;
-  if(website(t,currentEmail))score+=3;
-  if(t.split("\n").filter(Boolean).length>=4)score+=2;
-  return score;
-}
-async function imageSignatureCandidate(item,htmlText,currentName,currentEmail,myEmail){
-  if(!currentEmail || sameEmail(currentEmail,myEmail))return null;
-  const sources=await imageSignatureSources(item,htmlText);
-  if(!sources.length)return null;
-  status(`No text signature found. Reading ${sources.length} signature image${sources.length===1?"":"s"}…`);
-  const T=await loadTesseract();
-  let worker=null,best=null;
-  try{
-    worker=await T.createWorker("eng");
-    try{await worker.setParameters({tessedit_pageseg_mode:"6"});}catch(_){}
-    let jobs=[];
-    for(const src of sources){
-      jobs.push({src,kind:"full"});
-      const crop=await cropSignatureTextSide(src);
-      if(crop)jobs.push({src:crop,kind:"text-side crop"});
-    }
-    for(let i=0;i<jobs.length;i++){
-      status(`Reading signature image ${Math.floor(i/2)+1}…`);
-      try{
-        const r=await worker.recognize(jobs[i].src);
-        const text=cleanSignatureText(r?.data?.text||"");
-        let score=ocrSignatureScore(text,currentName,currentEmail);
-        if(jobs[i].kind==="text-side crop")score+=3;
-        if(!best||score>best.score)best={score,text,kind:jobs[i].kind};
-      }catch(_){ }
-    }
-  }finally{try{if(worker)await worker.terminate()}catch(_){ }}
-  if(!best || best.score<8 || !best.text)return null;
-  let parsed=parseContactFromSignature(currentName||"Current sender",String(currentEmail||"").toLowerCase(),best.text);
-  parsed=repairOcrParsed(parsed,best.text,currentName,currentEmail);
-  parsed.signature=best.text;
-  parsed.personalNotes=best.text;
-  parsed._debug={source:`Image OCR fallback — ${best.kind}`,htmlSignature:"",textSignature:best.text,ocrScore:best.score};
-  return {name:currentName||[parsed.givenName,parsed.surname].filter(Boolean).join(" "),email:parsed.email,text:best.text,parsed};
-}
-
-function readBody(item){
-  return new Promise((resolve,reject)=>{
-    let html="",plain="",htmlDone=false,textDone=false,htmlErr=null,textErr=null;
-    const finish=()=>{
-      if(!htmlDone||!textDone)return;
-      if(!plain.trim()&&html.trim())plain=htmlBodyToText(html);
-      if(!plain.trim()&&!html.trim())return reject(new Error(textErr?.message||htmlErr?.message||"Unable to read the email body."));
-      resolve({html,plainText:plain,text:plain});
-    };
-    item.body.getAsync(Office.CoercionType.Html,r=>{
-      htmlDone=true;
-      if(r.status===Office.AsyncResultStatus.Succeeded)html=r.value||"";
-      else htmlErr=r.error;
-      finish();
-    });
-    item.body.getAsync(Office.CoercionType.Text,r=>{
-      textDone=true;
-      if(r.status===Office.AsyncResultStatus.Succeeded)plain=r.value||"";
-      else textErr=r.error;
-      finish();
-    });
-  });
-}
 
 function signatureDiscoveryText(body){
   return norm(body).split("\n").map(line=>{
@@ -2518,8 +1910,7 @@ function step1aCandidates(result,item,own){
     };
   });
 }
-// Interim handoff to the existing contact parser. The original image
-// occurrence is retained; its preliminary OCR is not yet detailed Step 1B OCR.
+// Assemble the selected occurrence using its detailed OCR results when available.
 function step1aSelectedText(c){
   if(c.discoveryKind==="possible-image")throw new Error("The original signature image could not be read. Scan again or use a readable original email before creating this contact.");
   const visible=String(c.text||"");
@@ -2573,6 +1964,25 @@ function selectedSenderEmail(c,visibleIdentity,sourceBlock){
   if(!host||host!==email.split("@")[1])return "";
   return email;
 }
+// A selected hybrid logo may corroborate an organization name by exact
+// domain initials. Do not interpret these graphic-only words as credentials.
+function selectedLogoEvidence(c,email){
+  if(c.discoveryKind!=="hybrid"||!email)return null;
+  const domain=email.split("@")[1]||"";
+  const stem=domain.split(".")[0].split("-")[0].toLowerCase();
+  if(!/^[a-z]{3,6}$/.test(stem)||/^(?:gmail|outlook|hotmail|icloud|yahoo|aol|protonmail|live)$/.test(stem))return null;
+  const visibleLines=String(c.text||"").split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  const found=[];
+  for(const im of c.sourceImages||[]){
+    const lines=String(im.text||"").split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+    const words=lines.join(" ").split(/\s+/);
+    if(im.status!=="detailed"||words.length<3||words.length>6||!words.every(w=>/^[A-Za-z]{2,30}$/.test(w)))continue;
+    if(words.map(w=>w[0].toLowerCase()).join("")!==stem)continue;
+    const company=words.map(w=>w===w.toUpperCase()?w[0]+w.slice(1).toLowerCase():w).join(" ");
+    found.push({company,visibleLines,lines:lines.filter(line=>!visibleLines.includes(line))});
+  }
+  return found.length===1?found[0]:null;
+}
 function step1aPrepareSelected(c){
   const sourceBlock=step1aSelectedText(c);
   if(!sourceBlock.trim())throw new Error("No readable signature text is available for this occurrence.");
@@ -2598,7 +2008,7 @@ function step1aPrepareSelected(c){
   // corroborating identity evidence. It is not a discovery criterion.
   let emailFromSender=false;
   if(!email&&!isImage){email=selectedSenderEmail(c,visibleIdentity,sourceBlock);emailFromSender=!!email;}
-  const parsed=v4ContactFromSignature(visibleIdentity,email,sourceBlock);
+  const parsed=v4ContactFromSignature(visibleIdentity,email,sourceBlock,selectedLogoEvidence(c,email));
   if(emailFromSender)parsed._emailSource="Email supplied from matching sender metadata, not printed in the signature; verify before saving.";
   parsed.signature=sourceBlock;parsed.personalNotes=compactSignatureNotes(sourceBlock);
   parsed._debug={...(parsed._debug||{}),source:isImage?"Selected occurrence; Step 1B OCR":"Selected Step 1A text occurrence"};

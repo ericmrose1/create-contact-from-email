@@ -3,6 +3,7 @@ on:
   pull_request:
   push:
     branches:
+      - main
       - "fix/**"
 permissions:
   contents: read
@@ -15,6 +16,10 @@ jobs:
         with:
           node-version: "22"
       - name: Check JavaScript syntax
-        run: node --check app.js
-      - name: Test production contact parser
-        run: node --test tests/contact-extractor.test.cjs
+        run: |
+          node --check app.js
+          node --check development/step1a/discovery.js
+          node --check development/step1a/image-inventory.js
+          node --check development/step1a/preview.js
+      - name: Run production and all maintained regression suites
+        run: node --test tests/contact-extractor.test.cjs development/step1a/*.test.cjs
