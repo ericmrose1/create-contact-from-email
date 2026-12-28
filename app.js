@@ -2554,7 +2554,9 @@ async function scan(){
     const unread=result.images.filter(im=>im.status==="unread"||im.status==="unavailable").length;
     const warning=unread?" "+unread+" embedded image(s) could not be read; some signatures may be missing.":"";
     const plain=result.bodySource==="plain text"?" Outlook returned only plain text. Image positions may be incomplete.":"";
-    status("Found "+candidates.length+" contact choice"+(candidates.length===1?"":"s")+". Select one to process."+warning+plain+(result.images.some(im=>im.unplaced)?" Some inline images could not be located within the message.":""),candidates.length?"ok":"error");
+    const excluded=Math.max(0,(result.occurrences?.length??candidates.length)-candidates.length);
+    const dedup=excluded?" ("+excluded+" identical duplicate"+(excluded===1?"":"s")+" excluded)":"";
+    status("Found "+candidates.length+" distinct contact choice"+(candidates.length===1?"":"s")+dedup+". Select one to process."+warning+plain+(result.images.some(im=>im.unplaced)?" Some inline images could not be located within the message.":""),candidates.length?"ok":"error");
   }catch(e){status(e.message||String(e),"error");$("candidateSection").hidden=false;renderCandidates();}
   finally{step1aScanBusy=false;$("compareSelected").disabled=!candidates.length;}
 }
