@@ -45,7 +45,7 @@ async function run(){
  // exhaustive, so repeated signatures and variants remain auditable.
  const simple='Example Person\nExample Corporation\n212-555-0100\nperson@example.test';
  const cand=(id,text=simple,kind='text',imageIds=[])=>({id,kind,preview:text,start:0,end:3,imageIds});
- const sigs=[cand('a'),cand('b',simple.replace('\n','\n\n')),cand('c',simple.replace('0100','0101')),cand('d',simple+'\n17 Main Lane, Albany NY 12207')];
+ const sigs=[cand('a'),cand('b',simple),cand('c',simple.replace('0100','0101')),cand('d',simple+'\n17 Main Lane, Albany NY 12207')];
  let distinct=A.distinctChoices({links:[]},sigs,[]);
  check('Identical text copies excluded; different phone or added address retained',distinct.length===3&&distinct[0].duplicateCount===2&&distinct[0].duplicateOccurrenceIds.join(',')==='a,b'&&sigs.length===4);
  distinct=A.distinctChoices({links:[]},[cand('a'),cand('b',simple.replace('Example Corporation','New Corporation')),cand('c',simple.replace('Example Person','Example Person\nOwner'))],[]);
@@ -64,6 +64,22 @@ async function run(){
  check('Uncertain physical alignment remains selectable',distinct.length===2);
  distinct=A.distinctChoices({links:[]},[cand('a','Example','image',['x']),{...cand('b','Example','image',['y'])}],pics.map(im=>im.id==='y'?{...im,href:'https://example.test/different'}:im));
  check('Same image with different link remains selectable',distinct.length===2);
+
+
+ distinct=A.distinctChoices({links:[]},[cand('a'),cand('b',simple.replace('Example Person','EXAMPLE Person')),cand('c',simple.replace('Example Corporation','Example  Corporation')),cand('d',simple.replace('212-555-0100','212.555.0100')),cand('e',simple+'\n')],[]);
+ check('No case, internal whitespace, punctuation or captured line normalization',distinct.length===5);
+ const rawRows=['Example Person','Example Corporation','person@example.test <mailto:person@example.test>','212-555-0100','Example Person','Example Corporation','person@example.test <mailto:different@example.test>','212-555-0100'];
+ distinct=A.distinctChoices({rows:rawRows,format:'plain'},[cand('a'),{...cand('b'),start:4,end:7}],[]);
+ check('Different original inline link wrappers are not hidden by display cleanup',distinct.length===2);
+ const tiny=[{id:'tiny',position:1,status:'tiny'}];
+ distinct=A.distinctChoices({rows:simple.split('\n'),links:[]},[cand('a'),cand('b')],tiny);
+ check('Unassigned graphic prevents exact equality',distinct.length===2);
+ const placed=[{...pics[0],position:1,width:100,height:80},{...pics[1],position:2,width:100,height:80}];
+ distinct=A.distinctChoices({rows:simple.split('\n'),links:[]},[cand('a',simple,'hybrid',['x']),cand('b',simple,'hybrid',['y'])],placed);
+ check('Different graphics placement retained as distinct',distinct.length===2);
+ const copies=[cand('a'),cand('b'),cand('c')];const frozen=JSON.stringify(copies);
+ distinct=A.distinctChoices({links:[]},copies,[]);
+ check('Final exclusion retains first original and does not mutate discovery results',distinct.length===1&&distinct[0].id==='a'&&distinct[0].duplicateCount===3&&JSON.stringify(copies)===frozen);
 
  return checks;
 }
