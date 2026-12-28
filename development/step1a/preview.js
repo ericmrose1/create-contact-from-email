@@ -54,12 +54,22 @@ async function discoverItem(item,own,onProgress){
    catch(_){/* retain the successful first transcription */}
    finally{try{await timeout(w.setParameters({tessedit_pageseg_mode:'6'}),10000,'OCR setup timed out')}catch(_){workerFailed=true;}}
   }
-  return text;
+  let imageFingerprint='';
+  try{
+   if(root.crypto?.subtle&&typeof root.atob==='function'){
+    const encoded=bytes.slice(bytes.indexOf(',')+1).replace(/\s+/g,'');
+    const raw=root.atob(encoded),data=Uint8Array.from(raw,ch=>ch.charCodeAt(0));
+    const digest=await root.crypto.subtle.digest('SHA-256',data);
+    imageFingerprint=Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('');
+   }
+  }catch(_){/* retain conservative same-attachment comparison */}
+  return {text,imageFingerprint};
  };
  let observations=[];try{observations=await A.observe(inv,attachments,recognizer);}finally{if(worker)try{await timeout(worker.terminate(),10000,'OCR shutdown timed out')}catch(_){};}
  const htmlOrPlainChoices=A.combine(inv,observations,D,own);
- const choices=(usedHtml&&plain.trim()?A.reconcileRepresentations(inv,htmlOrPlainChoices,plain,D,own):htmlOrPlainChoices).map(c=>({...c,context:c.alignmentUncertain?'':c.kind==='image'||c.kind==='possible-image'?contextAt(c.sourceRows||inv.rows,c.start,item.from?.displayName||''):''}));
- return {choices,images:observations,rows:inv.rows,bodySource:usedHtml?(plain.trim()?'HTML and text':'HTML'):'plain text'};
+ const occurrences=(usedHtml&&plain.trim()?A.reconcileRepresentations(inv,htmlOrPlainChoices,plain,D,own):htmlOrPlainChoices).map(c=>({...c,context:c.alignmentUncertain?'':c.kind==='image'||c.kind==='possible-image'?contextAt(c.sourceRows||inv.rows,c.start,item.from?.displayName||''):''}));
+ const choices=A.distinctChoices(inv,occurrences,observations,attachments);
+ return {choices,occurrences,images:observations,rows:inv.rows,bodySource:usedHtml?(plain.trim()?'HTML and text':'HTML'):'plain text'};
 }
 
 // Step 1B: process only the images of the selected physical occurrence.
