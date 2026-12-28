@@ -198,40 +198,51 @@ function reconcileRepresentations(inv,htmlChoices,plainBody,core,own={}){
  const rows=String(plainBody).replace(/\r\n?/g,'\n').split('\n');
  const aligned=alignRows(inv.rows,rows);
  const choices=htmlChoices.map(c=>({...c,order:c.start}));
+ // These coordinates remain fixed even if the preferred capture text changes.
+ const spans=choices.filter(c=>['text','hybrid'].includes(c.kind)).map(c=>({c,start:c.start,end:c.end}));
  const plain=core.textChoices(rows.join('\n'),own);
- for(const p of plain){
+ const positions=(a,b)=>{
   const hits=[];
-  for(let i=p.start;i<=p.end;i++)if(aligned.has(i))hits.push({p:i,h:aligned.get(i),key:rowKey(rows[i])});
-  // Physical overlap with a single HTML span is stronger evidence than
-  // merely sharing a person's name or email elsewhere in the chain.
-  const overlaps=choices.filter(c=>!c.sourceRows&&hits.some(h=>h.h>=c.start&&h.h<=c.end));
-  const strong=overlaps.filter(c=>{
-   const inside=hits.filter(h=>h.h>=c.start&&h.h<=c.end);
-   return inside.length>=2||inside.some(h=>{const e=core.evidence(h.key);return e.email||e.phone;});
-  });
-  if(strong.length){
-   // Explicit spans stay intact. For an unmarked text-only span, accept a
-   // more complete plain-text version only if all visible HTML lines are
-   // contained in that same plain occurrence, with no other overlap.
-   if(strong.length===1&&overlaps.length===1){
-    const c=strong[0],other=hits.some(h=>h.h<c.start||h.h>c.end);
-    const htmlKeys=c.preview.split('\n').map(rowKey).filter(Boolean),plainKeys=p.preview.split('\n').map(rowKey).filter(Boolean);
-    const contains=htmlKeys.every(k=>plainKeys.includes(k));
-    if(!c.boundarySource&&c.kind==='text'&&contains&&plainKeys.length>htmlKeys.length&&!other){
-     Object.assign(c,{preview:p.preview,label:p.label,sourceRows:rows,start:p.start,end:p.end,representation:'plain-text extension'});
-    }
-   }
-   // If a plain candidate spans more than one known physical signature,
-   // it is not a new occurrence. Do not combine the HTML occurrences.
-   // Remaining unmatched fragments require a separate confident discovery.
-   continue;
-  }
-  // Unmatched plain candidates are preserved for review. Do not silently
-  // merge them on identity alone, or pretend uncertain alignment is exact.
-  const known=hits.length?hits[0].h:null;
-  choices.push({...p,id:'plain:'+p.id,imageIds:[],sourceRows:rows,
+  for(let i=a;i<=b;i++)if(aligned.has(i))hits.push({p:i,h:aligned.get(i),key:rowKey(rows[i])});
+  return hits;
+ };
+ const addPlain=p=>{
+  const hits=positions(p.start,p.end),known=hits.length?hits[0].h:null;
+  choices.push({...p,id:'plain:'+p.start+':'+p.end,imageIds:[],sourceRows:rows,
    order:known===null?inv.rows.length+p.start:known,
    representation:'plain-text only',alignmentUncertain:known===null});
+ };
+ const independent=(a,b)=>{
+  if(b<a)return [];
+  return core.textChoices(rows.slice(a,b+1).join('\n'),own).filter(c=>{
+   const ev=core.evidence(c.preview);return ev.email||ev.phone;
+  }).map(c=>({...c,start:c.start+a,end:c.end+a}));
+ };
+ for(const p of plain){
+  const hits=positions(p.start,p.end);
+  const overlaps=spans.map(span=>({...span,hits:hits.filter(h=>h.h>=span.start&&h.h<=span.end)})).filter(x=>x.hits.length);
+  const strong=overlaps.filter(x=>x.hits.length>=2||x.hits.some(h=>{const e=core.evidence(h.key);return e.email||e.phone;}));
+  if(!strong.length){addPlain(p);continue;}
+  // Claim only the physically aligned extent of known signatures. Re-scan
+  // the remainder for independently recognizable contact blocks first.
+  const ranges=strong.map(x=>({start:x.hits[0].p,end:x.hits.at(-1).p})).sort((a,b)=>a.start-b.start);
+  let at=p.start;const remainder=[];
+  for(const x of ranges){remainder.push(...independent(at,x.start-1));at=Math.max(at,x.end+1);}
+  remainder.push(...independent(at,p.end));
+  let expanded=false;
+  if(strong.length===1&&overlaps.length===1&&!remainder.length){
+   const x=strong[0],c=x.c;
+   const htmlKeys=c.preview.split('\n').map(rowKey).filter(Boolean),plainKeys=p.preview.split('\n').map(rowKey).filter(Boolean);
+   // Test ordered inclusion, not merely a bag of repeated lines.
+   let j=0;for(const k of plainKeys)if(k===htmlKeys[j])j++;
+   const contained=j===htmlKeys.length;
+   const other=hits.some(h=>h.h<x.start||h.h>x.end);
+   if(!c.boundarySource&&c.kind==='text'&&contained&&plainKeys.length>htmlKeys.length&&!other&&!c.sourceRows){
+    Object.assign(c,{preview:p.preview,label:p.label,sourceRows:rows,start:p.start,end:p.end,representation:'plain-text extension'});
+    expanded=true;
+   }
+  }
+  if(!expanded)for(const c of remainder)addPlain(c);
  }
  return choices.sort((a,b)=>a.order-b.order||a.id.localeCompare(b.id));
 }
