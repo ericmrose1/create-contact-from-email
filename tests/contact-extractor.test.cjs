@@ -254,6 +254,7 @@ test('current sender matching supports full names, initials, middle initials, pu
  }
  assert.ok(p.senderLocalMatchesName("Anna O'Marsh",{name:"Anna O'Marsh",email:'aomarsh@example.com'}));
  assert.ok(p.senderLocalMatchesName('Eric M. Rose',{name:'Rose, Eric M.',email:'erose@example.com'}));
+ assert.ok(p.senderLocalMatchesName('Patricia M. Example',{name:'Patty Example',email:'pexample@example.com'}));
 });
 test('unrelated or ambiguous From address cannot be borrowed on a shared domain',()=>{
  assert.ok(!p.senderLocalMatchesName('Eric M. Rose',{name:'Edward Rose',email:'erose@example.com'}));
