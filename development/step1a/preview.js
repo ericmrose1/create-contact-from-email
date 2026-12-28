@@ -34,10 +34,12 @@ async function discoverItem(item,own,onProgress){
  if(!A||!D)throw new Error('Discovery components did not load.');
  const [html,plain]=await Promise.all([getBody(item,Office.CoercionType.Html).catch(()=>''),getBody(item,Office.CoercionType.Text).catch(()=>'')]);
  if(!html.trim()&&!plain.trim())throw new Error('Outlook did not return the email body.');
- let inv=html.trim()?A.inventory(html):{body:plain,rows:plain.replace(/\r\n?/g,'\n').split('\n'),images:[]};
- if(!inv.body.trim()&&!inv.images.length&&plain.trim())inv={body:plain,rows:plain.replace(/\r\n?/g,'\n').split('\n'),images:[]};
+ let usedHtml=!!html.trim();
+ let inv=usedHtml?A.inventory(html):A.plainInventory(plain);
+ if(!inv.body.trim()&&!inv.images.length&&plain.trim()){inv=A.plainInventory(plain);usedHtml=false;}
  let worker=null,workerPromise=null,attempted=0,workerFailed=false;
  const attachments=Array.from(item.attachments||[]);
+ inv=A.addUnplacedInline(inv,attachments);
  const recognizer=async(att,im)=>{
   onProgress('Examining embedded image '+(++attempted)+' of '+inv.images.length+'…');
   const bytes=await imageData(item,att,im);
@@ -55,12 +57,13 @@ async function discoverItem(item,own,onProgress){
   return text;
  };
  let observations=[];try{observations=await A.observe(inv,attachments,recognizer);}finally{if(worker)try{await timeout(worker.terminate(),10000,'OCR shutdown timed out')}catch(_){};}
- const choices=A.combine(inv,observations,D,own).map(c=>({...c,context:c.kind==='image'||c.kind==='possible-image'?contextAt(inv.rows,c.start,item.from?.displayName||''):''}));
- return {choices,images:observations,rows:inv.rows,bodySource:html.trim()?'HTML':'plain text'};
+ const htmlOrPlainChoices=A.combine(inv,observations,D,own);
+ const choices=(usedHtml&&plain.trim()?A.reconcileRepresentations(inv,htmlOrPlainChoices,plain,D,own):htmlOrPlainChoices).map(c=>({...c,context:c.alignmentUncertain?'':c.kind==='image'||c.kind==='possible-image'?contextAt(c.sourceRows||inv.rows,c.start,item.from?.displayName||''):''}));
+ return {choices,images:observations,rows:inv.rows,bodySource:usedHtml?(plain.trim()?'HTML and text':'HTML'):'plain text'};
 }
 
 // Step 1B: process only the images of the selected physical occurrence.
-// The Step 1A scan and its candidate list are intentionally unchanged.
+// Detailed capture is independent of the Step 1A inventory and reconciliation.
 async function detailImage(data){
  return timeout(new Promise(resolve=>{const img=new Image();img.onerror=()=>resolve(data);img.onload=()=>{try{
   const w=img.naturalWidth,h=img.naturalHeight;
