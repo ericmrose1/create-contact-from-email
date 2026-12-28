@@ -82,8 +82,50 @@ async function observe(inv,attachments,recognize){
  return out;
 }
 function combine(inv,observations,core,own={}){
- const choices=core.textChoices(inv.body,own).map(c=>({...c,imageIds:[]}));
+ const ranges=[],choices=[];
+ const owns=text=>{
+  const v=clean(text).toLowerCase();
+  return !!((own.ownEmail&&v.includes(clean(own.ownEmail).toLowerCase()))||
+   (own.ownName&&v.split(/\r?\n/).some(line=>clean(line)===clean(own.ownName).toLowerCase())));
+ };
+ // Prefer the innermost marked physical blocks if markers are nested.
+ // A marker that wraps multiple marked blocks is not one additional signature.
+ // Do not exclude any intervening material solely because an outer marker exists.
+ const marked=(inv.containers||[]).filter(c=>!c.children?.length).sort((a,b)=>a.start-b.start||a.end-b.end);
+ const assignedImages=new Set();
+ for(const c of marked){
+  const text=inv.rows.slice(c.start,c.end+1).map(clean).filter(Boolean).join('\n');
+  const images=observations.filter(im=>c.imageIds.includes(im.id)&&im.status!=='tiny');
+  const ocr=images.map(im=>clean(im.discoveryText)).filter(Boolean).join('\n');
+  if(!text&&!ocr&&!images.length)continue;
+  // The name attribute is supporting evidence and never replaces the
+  // actual signature contents or the individual physical occurrence.
+  const first=text.split('\n').find(line=>clean(line))||'';
+  const ownHint=own.ownName&&clean(c.hint).toLowerCase()===clean(own.ownName).toLowerCase();
+  const isOwn=owns(text)||owns(ocr)||ownHint;
+  // A misleading marker wrapping mail headers is not an authoritative span.
+  if(text.split('\n').some(line=>/^(?:From|Sent|Subject):\s/i.test(line)))continue;
+  ranges.push({start:c.start,end:c.end});
+  for(const im of images)assignedImages.add(im.id);
+  if(isOwn)continue;
+  const kind=images.length?(text?'hybrid':ocr?'image':'possible-image'):'text';
+  choices.push({id:'container:'+c.id,kind,start:c.start,end:c.end,
+   preview:text||ocr||'Original marked signature image requires review.',
+   label:clean(c.hint)||first||ocr.split('\n')[0]||'Possible signature',
+   imageIds:images.map(im=>im.id),links:c.links||[],boundarySource:c.marker,review:true});
+ }
+ // Analyze every unclaimed interval, preserving original row indices.
+ // A marked span is a hard boundary, not a blank line that joins two runs.
+ let start=0;
+ const addInterval=(a,b)=>{
+  if(b<a)return;
+  for(const c of core.textChoices(inv.rows.slice(a,b+1).join('\n'),own))
+   choices.push({...c,id:c.id+'@'+a,start:c.start+a,end:c.end+a,imageIds:[]});
+ };
+ for(const range of ranges){addInterval(start,range.start-1);start=Math.max(start,range.end+1);}
+ addInterval(start,inv.rows.length-1);
  for(const im of observations){
+  if(assignedImages.has(im.id))continue;
   const normalized=clean(im.discoveryText).toLowerCase();
   if((own.ownEmail&&normalized.includes(clean(own.ownEmail).toLowerCase()))||(own.ownName&&normalized.split(/\r?\n/).some(line=>clean(line)===clean(own.ownName).toLowerCase())))continue;
   // A contact-rich image is its own candidate unless it shares explicit email
