@@ -34,10 +34,12 @@ async function discoverItem(item,own,onProgress){
  if(!A||!D)throw new Error('Discovery components did not load.');
  const [html,plain]=await Promise.all([getBody(item,Office.CoercionType.Html).catch(()=>''),getBody(item,Office.CoercionType.Text).catch(()=>'')]);
  if(!html.trim()&&!plain.trim())throw new Error('Outlook did not return the email body.');
- let inv=html.trim()?A.inventory(html):{body:plain,rows:plain.replace(/\r\n?/g,'\n').split('\n'),images:[]};
- if(!inv.body.trim()&&!inv.images.length&&plain.trim())inv={body:plain,rows:plain.replace(/\r\n?/g,'\n').split('\n'),images:[]};
+ let usedHtml=!!html.trim();
+ let inv=usedHtml?A.inventory(html):A.plainInventory(plain);
+ if(!inv.body.trim()&&!inv.images.length&&plain.trim()){inv=A.plainInventory(plain);usedHtml=false;}
  let worker=null,workerPromise=null,attempted=0,workerFailed=false;
  const attachments=Array.from(item.attachments||[]);
+ inv=A.addUnplacedInline(inv,attachments);
  const recognizer=async(att,im)=>{
   onProgress('Examining embedded image '+(++attempted)+' of '+inv.images.length+'…');
   const bytes=await imageData(item,att,im);
@@ -52,15 +54,26 @@ async function discoverItem(item,own,onProgress){
    catch(_){/* retain the successful first transcription */}
    finally{try{await timeout(w.setParameters({tessedit_pageseg_mode:'6'}),10000,'OCR setup timed out')}catch(_){workerFailed=true;}}
   }
-  return text;
+  let imageFingerprint='';
+  try{
+   if(root.crypto?.subtle&&typeof root.atob==='function'){
+    const encoded=bytes.slice(bytes.indexOf(',')+1).replace(/\s+/g,'');
+    const raw=root.atob(encoded),data=Uint8Array.from(raw,ch=>ch.charCodeAt(0));
+    const digest=await root.crypto.subtle.digest('SHA-256',data);
+    imageFingerprint=Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('');
+   }
+  }catch(_){/* retain conservative same-attachment comparison */}
+  return {text,imageFingerprint};
  };
  let observations=[];try{observations=await A.observe(inv,attachments,recognizer);}finally{if(worker)try{await timeout(worker.terminate(),10000,'OCR shutdown timed out')}catch(_){};}
- const choices=A.combine(inv,observations,D,own).map(c=>({...c,context:c.kind==='image'||c.kind==='possible-image'?contextAt(inv.rows,c.start,item.from?.displayName||''):''}));
- return {choices,images:observations,rows:inv.rows,bodySource:html.trim()?'HTML':'plain text'};
+ const htmlOrPlainChoices=A.combine(inv,observations,D,own);
+ const occurrences=(usedHtml&&plain.trim()?A.reconcileRepresentations(inv,htmlOrPlainChoices,plain,D,own):htmlOrPlainChoices).map(c=>({...c,context:c.alignmentUncertain?'':c.kind==='image'||c.kind==='possible-image'?contextAt(c.sourceRows||inv.rows,c.start,item.from?.displayName||''):''}));
+ const choices=A.distinctChoices(inv,occurrences,observations,attachments);
+ return {choices,occurrences,images:observations,rows:inv.rows,bodySource:usedHtml?(plain.trim()?'HTML and text':'HTML'):'plain text'};
 }
 
 // Step 1B: process only the images of the selected physical occurrence.
-// The Step 1A scan and its candidate list are intentionally unchanged.
+// Detailed capture is independent of the Step 1A inventory and reconciliation.
 async function detailImage(data){
  return timeout(new Promise(resolve=>{const img=new Image();img.onerror=()=>resolve(data);img.onload=()=>{try{
   const w=img.naturalWidth,h=img.naturalHeight;

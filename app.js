@@ -2088,7 +2088,7 @@ function renderCandidates(){
       ? `<div class="muted">Contact information found in message</div>`
       : (lab.total>1?`<div class="muted">Signature occurrence ${lab.n} of ${lab.total}</div>`:`<div class="muted">Signature occurrence</div>`);
     const el=document.createElement("div");el.className="candidate";
-    el.innerHTML=`<div class="candidate-head"><input type="checkbox" data-candidate="${i}"><div><div class="candidate-name">${html(c.name||"Unknown sender")}</div><div class="muted">${html(c.email||"No email found")}</div>${occ}${c.discoveryKind==="image"?`<div class="muted">Image signature — preliminary OCR</div>`:c.discoveryKind==="hybrid"?`<div class="muted">Text and image — preliminary OCR</div>`:c.discoveryKind==="possible-image"?`<div class="muted">Possible image signature — unreadable</div>`:""}</div></div><div class="preview">${html(c.text||"No contact block confidently found")}</div>`;
+    el.innerHTML=`<div class="candidate-head"><input type="checkbox" data-candidate="${i}"><div><div class="candidate-name">${html(c.name||"Unknown sender")}</div><div class="muted">${html(c.email||"No email found")}</div>${occ}${c.discovery?.alignmentUncertain?`<div class="muted">Position could not be confirmed across email representations — verify this occurrence.</div>`:""}${c.discoveryKind==="image"?`<div class="muted">Image signature — preliminary OCR</div>`:c.discoveryKind==="hybrid"?`<div class="muted">Text and image — preliminary OCR</div>`:c.discoveryKind==="possible-image"?`<div class="muted">Possible image signature — unreadable</div>`:""}</div></div><div class="preview">${html(c.text||"No contact block confidently found")}</div>`;
     const cb=el.querySelector('input[data-candidate]');cb.addEventListener("change",()=>{if(!cb.checked)return;document.querySelectorAll('input[data-candidate]').forEach(x=>{if(x!==cb)x.checked=false})});box.appendChild(el)
   });
   $("candidateSection").hidden=false
@@ -2454,7 +2454,7 @@ function step1aCandidates(result,item,own){
       name:choice.label||"Unidentified signature",email:cleanEmail(text),text,
       candidateType:choice.id.startsWith("referral:")?"referral":"signature",
       discoveryKind:choice.kind,occurrenceKey:choice.id,physicalOccurrence:true,
-      discovery:choice,sourceRows:result.rows||[],sourceImages:result.images.filter(im=>(choice.imageIds||[]).includes(im.id)),
+      discovery:choice,sourceRows:choice.sourceRows||result.rows||[],sourceImages:result.images.filter(im=>(choice.imageIds||[]).includes(im.id)),
       sourceItemId:item.itemId||"",sourceSender:{name:item.from?.displayName||"",email:item.from?.emailAddress||""},ownEmail:own.ownEmail||""
     };
   });
@@ -2553,8 +2553,10 @@ async function scan(){
     renderCandidates();
     const unread=result.images.filter(im=>im.status==="unread"||im.status==="unavailable").length;
     const warning=unread?" "+unread+" embedded image(s) could not be read; some signatures may be missing.":"";
-    const plain=result.bodySource==="plain text"?" Outlook returned only plain text; embedded image positions are unavailable.":"";
-    status("Found "+candidates.length+" contact choice"+(candidates.length===1?"":"s")+". Select one to process."+warning+plain,candidates.length?"ok":"error");
+    const plain=result.bodySource==="plain text"?" Outlook returned only plain text. Image positions may be incomplete.":"";
+    const excluded=Math.max(0,(result.occurrences?.length??candidates.length)-candidates.length);
+    const dedup=excluded?" ("+excluded+" identical duplicate"+(excluded===1?"":"s")+" excluded)":"";
+    status("Found "+candidates.length+" distinct contact choice"+(candidates.length===1?"":"s")+dedup+". Select one to process."+warning+plain+(result.images.some(im=>im.unplaced)?" Some inline images could not be located within the message.":""),candidates.length?"ok":"error");
   }catch(e){status(e.message||String(e),"error");$("candidateSection").hidden=false;renderCandidates();}
   finally{step1aScanBusy=false;$("compareSelected").disabled=!candidates.length;}
 }

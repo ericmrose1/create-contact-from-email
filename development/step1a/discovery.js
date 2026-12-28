@@ -14,8 +14,8 @@
   }
   const count = e=>Object.values(e).filter(Boolean).length;
   const header = s=>/^(?:(?:From|Sent|To|Cc|Bcc|Subject|Date):\s|On .{1,200}wrote:)/i.test(s);
-  const boundary = s=>header(s)||/^(?:CONFIDENTIALITY NOTICE|DISCLAIMER|CAUTION:|\[?EXTERNAL\b|[-_]{5,}|Please consider the environment)/i.test(s);
-  const closing = s=>/^[?•*\s]*(?:thanks|thank you|kind regards|best regards|regards|sincerely|respectfully|best)[!,.\s]*$/i.test(s.replace(/\s+/g,' '));
+  const boundary = s=>header(s)||/^(?:CONFIDENTIALITY NOTICE|DISCLAIMER|CAUTION:|\[?EXTERNAL\b|[-_]{5,}|Please consider the environment|If you are not the intended recipient\b|This (?:email|e-mail|message) (?:and its attachments )?(?:is|may be) confidential\b)/i.test(s);
+  const closing = s=>/^[?•*\s]*(?:thanks|thank you|kind regards|best regards|regards|sincerely|respectfully|cheers|best)[!,.\s]*$/i.test(s.replace(/\s+/g,' '));
   const decoration = s=>!s||/^[?\s_=*\-•|]+$/.test(s)||/^\[cid:[^\]]+\]$/i.test(s)||/^<[^<>]+\.(?:png|jpe?g|gif|pdf)>$/i.test(s)||/^\[Application\b.*description automatically generated.*\]/i.test(s);
   // Layout clues are not a dictionary of possible names, companies or titles.
   const lineKey=s=>visible(s).replace(/\s+/g,' ').toLowerCase();
@@ -51,6 +51,9 @@
       spans.push({id:'referral:'+a.i,kind:'text',start:a.i,end:c.i,label:caption,preview:[a.text,b.text,c.text].join('\n'),review:true});j+=2;
     }return spans;
   }
+  const addressHeading=s=>/^(?:(?:business|office|shop|mailing|postal|shipping|physical|billing|registered|street)\s+)?address\s*:\s*$/i.test(s);
+  const socialHeading=s=>/^(?:follow\s+us(?:\s+on)?|connect\s+with\s+us(?:\s+on)?|social\s+media)\s*:\s*$/i.test(s);
+  const socialList=s=>/(?:instagram|linkedin|facebook|vimeo|youtube|twitter|pinterest)/i.test(s)&&s.split(/\s*[|•·]\s*/).length>1;
   function textChoices(body,{ownEmail='',ownName=''}={}){
     const rows=String(body||'').replace(/\r\n?/g,'\n').split('\n'), out=[];
     let run=[];
@@ -62,6 +65,11 @@
       if(!block.length)return;
       const first=block.findIndex(r=>count(evidence(r.text))>0);
       if(first<0)return;
+      // A short informal sign-off immediately before the full matching
+      // name is not the opening line of the contact card.
+      if(block.length>=3&&/^\p{L}[\p{L}'’\-]*$/u.test(block[0].text)&&
+        lineKey(block[1].text).startsWith(lineKey(block[0].text)+' ')&&
+        block[1].i-block[0].i>1)block=block.slice(1);
       const text=block.map(x=>x.text).join('\n');
       const own=ownBlock(text);
       const all=evidence(text);
@@ -69,6 +77,11 @@
       // An explicitly introduced payment destination or web-form field is not a signature.
       if(!all.phone&&!all.email&&all.postal&&/\b(?:check|cheque|payment|deposit)\b.{0,150}\b(?:address|mailed|mail|overnight)\b/i.test(preceding))return;
       if(!all.phone&&!all.email&&block.some(x=>/^page\s+url$/i.test(x.text)))return;
+      // An address supplied as a labeled body paragraph is not necessarily
+      // a signature. Exclude standalone address-only responses under an
+      // address heading; explicit signature containers are handled separately.
+      const prior=rows.slice(0,block[0].i).map(visible).filter(x=>!decoration(x)).at(-1)||'';
+      if(!all.phone&&!all.email&&!all.web&&all.postal&&addressHeading(prior))return;
       const hasLabel=block.some(x=>!count(evidence(x.text))&&labelText(x.text));
       const oneLine=block.length===1&&evidence(text).email&&evidence(text).phone&&/\p{L}/u.test(text);
       if(own||(!oneLine&&(block.length<2||!hasLabel)))return;
@@ -96,6 +109,18 @@
     rows.forEach((raw,i)=>{
       if(referralRows.has(i)){flush();return;}
       const t=visible(raw);if(decoration(t))return;
+      if(addressHeading(t)){
+        // Keep a labeled address within an already identified contact block
+        // if the next meaningful row supplies a postal location.
+        const before=run.some(r=>{const e=evidence(r.text);return e.email||e.phone;});
+        const after=rows.slice(i+1,i+7).map(visible).find(x=>!decoration(x));
+        if(before&&after&&evidence(after).postal){run.push({text:t,i});return;}
+      }
+      if(socialHeading(t)){
+        const before=run.some(r=>{const e=evidence(r.text);return e.email||e.phone||e.web;});
+        const after=rows.slice(i+1,i+7).map(visible).find(x=>!decoration(x));
+        if(before&&after&&(socialList(after)||evidence(after).web)){run.push({text:t,i});return;}
+      }
       if(prose(t)){flush();return;}
       run.push({text:t,i});
     });flush();return out.sort((a,b)=>a.start-b.start);
